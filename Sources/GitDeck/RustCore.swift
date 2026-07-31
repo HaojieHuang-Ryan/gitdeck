@@ -1,0 +1,124 @@
+import Foundation
+import GitDeckCoreFFI
+
+struct CoreFailure: Error {
+    let key: String
+    let arguments: [String: String]
+    let details: String
+}
+
+final class RustCore {
+    func discover(path: String) throws -> RepositoryInfo {
+        let pointer = path.withCString { gr_discover_repository($0) }
+        return try decode(pointer, as: RepositoryInfo.self)
+    }
+
+    func snapshot(path: String, limit: UInt32 = 500) throws -> RepositorySnapshot {
+        let pointer = path.withCString { gr_repository_snapshot($0, limit) }
+        return try decode(pointer, as: RepositorySnapshot.self)
+    }
+
+    func commitHistory(
+        path: String,
+        revision: String,
+        limit: UInt32 = 500
+    ) throws -> [CommitSummary] {
+        let pointer = path.withCString { pathPointer in
+            revision.withCString { revisionPointer in
+                gr_commit_history(pathPointer, revisionPointer, limit)
+            }
+        }
+        return try decode(pointer, as: [CommitSummary].self)
+    }
+
+    func commitDetail(path: String, oid: String) throws -> CommitDetail {
+        let pointer = path.withCString { pathPointer in
+            oid.withCString { oidPointer in
+                gr_commit_detail(pathPointer, oidPointer)
+            }
+        }
+        return try decode(pointer, as: CommitDetail.self)
+    }
+
+    func availableCommands(path: String, context: CommandContext) throws -> [CommandDescriptor] {
+        let json = try encode(context)
+        let pointer = path.withCString { pathPointer in
+            json.withCString { jsonPointer in
+                gr_available_commands(pathPointer, jsonPointer)
+            }
+        }
+        return try decode(pointer, as: [CommandDescriptor].self)
+    }
+
+    func preview(path: String, request: CommandRequest) throws -> CommandPreview {
+        let json = try encode(request)
+        let pointer = path.withCString { pathPointer in
+            json.withCString { jsonPointer in
+                gr_preview_command(pathPointer, jsonPointer)
+            }
+        }
+        return try decode(pointer, as: CommandPreview.self)
+    }
+
+    func execute(path: String, request: CommandRequest) throws -> OperationResult {
+        let json = try encode(request)
+        let pointer = path.withCString { pathPointer in
+            json.withCString { jsonPointer in
+                gr_execute_command(pathPointer, jsonPointer)
+            }
+        }
+        return try decode(pointer, as: OperationResult.self)
+    }
+
+    private func encode<Value: Encodable>(_ value: Value) throws -> String {
+        do {
+            let data = try JSONEncoder().encode(value)
+            guard let string = String(data: data, encoding: .utf8) else {
+                throw CoreFailure(key: "error.invalidUtf8", arguments: [:], details: "")
+            }
+            return string
+        } catch let failure as CoreFailure {
+            throw failure
+        } catch {
+            throw CoreFailure(key: "error.invalidJson", arguments: [:], details: error.localizedDescription)
+        }
+    }
+
+    private func decode<Value: Decodable>(
+        _ pointer: UnsafeMutablePointer<CChar>?,
+        as type: Value.Type
+    ) throws -> Value {
+        guard let pointer else {
+            throw CoreFailure(key: "error.emptyResponse", arguments: [:], details: "")
+        }
+        defer { gr_string_free(pointer) }
+
+        let json = String(cString: pointer)
+        guard let data = json.data(using: .utf8) else {
+            throw CoreFailure(key: "error.invalidUtf8", arguments: [:], details: "")
+        }
+
+        do {
+            let response = try JSONDecoder().decode(APIResponse<Value>.self, from: data)
+            if response.ok, let value = response.data {
+                return value
+            }
+            if let error = response.error {
+                throw CoreFailure(
+                    key: error.key,
+                    arguments: error.arguments,
+                    details: error.details
+                )
+            }
+            throw CoreFailure(key: "error.emptyResponse", arguments: [:], details: json)
+        } catch let failure as CoreFailure {
+            throw failure
+        } catch {
+            throw CoreFailure(
+                key: "error.invalidJson",
+                arguments: [:],
+                details: "\(error.localizedDescription)\n\(json)"
+            )
+        }
+    }
+}

@@ -1,0 +1,5 @@
+module GitDeckCoreFFI [system] {
+    header "include/gitdeck_core.h"
+    link "gitdeck_core"
+    export *
+}

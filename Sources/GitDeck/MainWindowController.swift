@@ -1,0 +1,1537 @@
+import AppKit
+
+final class MainWindowController: NSWindowController {
+    var onLanguageChanged: (() -> Void)?
+
+    private let localizer: Localizer
+    private let core = RustCore()
+
+    private var repositorySessions: [RepositorySession] = []
+    private var activeSessionID: UUID?
+    private var visibleCommits: [CommitSummary] = []
+    private var sidebarRoots: [SidebarNode] = []
+    private var isBusy = false
+
+    private var activeSession: RepositorySession? {
+        repositorySessions.first(where: { $0.id == activeSessionID })
+    }
+
+    private var repositoryInfo: RepositoryInfo? {
+        activeSession?.info
+    }
+
+    private var snapshot: RepositorySnapshot? {
+        activeSession?.snapshot
+    }
+
+    private var allCommits: [CommitSummary] {
+        activeSession?.commits ?? []
+    }
+
+    private var selectedOid: String? {
+        get { activeSession?.selectedOid }
+        set { activeSession?.selectedOid = newValue }
+    }
+
+    private let repositoryTabStack = NSStackView()
+    private let addRepositoryTabButton = NSButton()
+    private let openButton = NSButton()
+    private let refreshButton = NSButton()
+    private let fetchButton = NSButton()
+    private let pushButton = NSButton()
+    private let newBranchButton = NSButton()
+    private let newWorktreeButton = NSButton()
+    private let languageButton = NSButton()
+    private let searchField = NSSearchField()
+    private let repositoryLabel = NSTextField(labelWithString: "")
+    private let statusLabel = NSTextField(labelWithString: "")
+    private let progressIndicator = NSProgressIndicator()
+    private let commitTable = ContextTableView()
+    private let sidebarOutline = ContextOutlineView()
+    private let inspectorTitle = NSTextField(labelWithString: "")
+    private let inspectorHelp = NSTextField(wrappingLabelWithString: "")
+    private let inspectorTextView = NSTextView()
+
+    private let summaryColumn = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("summary"))
+    private let authorColumn = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("author"))
+    private let dateColumn = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("date"))
+    private let hashColumn = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("hash"))
+    private let refsColumn = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("refs"))
+
+    private let isoDateFormatter = ISO8601DateFormatter()
+    private let displayDateFormatter = DateFormatter()
+
+    init(localizer: Localizer) {
+        self.localizer = localizer
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 1420, height: 820),
+            styleMask: [.titled, .closable, .miniaturizable, .resizable],
+            backing: .buffered,
+            defer: false
+        )
+        window.minSize = NSSize(width: 980, height: 620)
+        window.center()
+        super.init(window: window)
+        buildInterface()
+        applyLocalization()
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) is unavailable")
+    }
+
+    private func buildInterface() {
+        guard let window else { return }
+        let content = NSView()
+        content.translatesAutoresizingMaskIntoConstraints = false
+        window.contentView = content
+
+        let repositoryTabBar = makeRepositoryTabBar()
+        let topBar = makeTopBar()
+        let splitView = makeSplitView()
+        let bottomBar = makeBottomBar()
+        repositoryTabBar.translatesAutoresizingMaskIntoConstraints = false
+        topBar.translatesAutoresizingMaskIntoConstraints = false
+        splitView.translatesAutoresizingMaskIntoConstraints = false
+        bottomBar.translatesAutoresizingMaskIntoConstraints = false
+        content.addSubview(repositoryTabBar)
+        content.addSubview(topBar)
+        content.addSubview(splitView)
+        content.addSubview(bottomBar)
+
+        NSLayoutConstraint.activate([
+            repositoryTabBar.topAnchor.constraint(equalTo: content.topAnchor),
+            repositoryTabBar.leadingAnchor.constraint(equalTo: content.leadingAnchor),
+            repositoryTabBar.trailingAnchor.constraint(equalTo: content.trailingAnchor),
+            repositoryTabBar.heightAnchor.constraint(equalToConstant: 38),
+
+            topBar.topAnchor.constraint(equalTo: repositoryTabBar.bottomAnchor),
+            topBar.leadingAnchor.constraint(equalTo: content.leadingAnchor),
+            topBar.trailingAnchor.constraint(equalTo: content.trailingAnchor),
+            topBar.heightAnchor.constraint(equalToConstant: 56),
+
+            splitView.topAnchor.constraint(equalTo: topBar.bottomAnchor),
+            splitView.leadingAnchor.constraint(equalTo: content.leadingAnchor),
+            splitView.trailingAnchor.constraint(equalTo: content.trailingAnchor),
+            splitView.bottomAnchor.constraint(equalTo: bottomBar.topAnchor),
+
+            bottomBar.leadingAnchor.constraint(equalTo: content.leadingAnchor),
+            bottomBar.trailingAnchor.constraint(equalTo: content.trailingAnchor),
+            bottomBar.bottomAnchor.constraint(equalTo: content.bottomAnchor),
+            bottomBar.heightAnchor.constraint(equalToConstant: 30)
+        ])
+
+        commitTable.contextMenuProvider = { [weak self] row in
+            self?.commitContextMenu(for: row)
+        }
+        sidebarOutline.contextMenuProvider = { [weak self] row in
+            self?.sidebarContextMenu(for: row)
+        }
+
+        DispatchQueue.main.async {
+            splitView.setPosition(250, ofDividerAt: 0)
+            splitView.setPosition(max(720, splitView.bounds.width - 410), ofDividerAt: 1)
+        }
+    }
+
+    private func makeRepositoryTabBar() -> NSView {
+        let visual = NSVisualEffectView()
+        visual.material = .headerView
+        visual.blendingMode = .withinWindow
+        visual.state = .active
+
+        repositoryTabStack.orientation = .horizontal
+        repositoryTabStack.alignment = .centerY
+        repositoryTabStack.spacing = 5
+
+        let documentView = NSView()
+        documentView.translatesAutoresizingMaskIntoConstraints = false
+        repositoryTabStack.translatesAutoresizingMaskIntoConstraints = false
+        documentView.addSubview(repositoryTabStack)
+
+        let scrollView = NSScrollView()
+        scrollView.borderType = .noBorder
+        scrollView.drawsBackground = false
+        scrollView.hasHorizontalScroller = true
+        scrollView.hasVerticalScroller = false
+        scrollView.autohidesScrollers = true
+        scrollView.scrollerStyle = .overlay
+        scrollView.documentView = documentView
+        scrollView.translatesAutoresizingMaskIntoConstraints = false
+
+        addRepositoryTabButton.target = self
+        addRepositoryTabButton.action = #selector(openRepository(_:))
+        addRepositoryTabButton.image = NSImage(
+            systemSymbolName: "plus",
+            accessibilityDescription: nil
+        )
+        addRepositoryTabButton.bezelStyle = .circular
+        addRepositoryTabButton.translatesAutoresizingMaskIntoConstraints = false
+
+        visual.addSubview(scrollView)
+        visual.addSubview(addRepositoryTabButton)
+        NSLayoutConstraint.activate([
+            scrollView.leadingAnchor.constraint(equalTo: visual.leadingAnchor, constant: 8),
+            scrollView.trailingAnchor.constraint(
+                equalTo: addRepositoryTabButton.leadingAnchor,
+                constant: -5
+            ),
+            scrollView.topAnchor.constraint(equalTo: visual.topAnchor, constant: 3),
+            scrollView.bottomAnchor.constraint(equalTo: visual.bottomAnchor, constant: -3),
+
+            addRepositoryTabButton.trailingAnchor.constraint(
+                equalTo: visual.trailingAnchor,
+                constant: -8
+            ),
+            addRepositoryTabButton.centerYAnchor.constraint(equalTo: visual.centerYAnchor),
+            addRepositoryTabButton.widthAnchor.constraint(equalToConstant: 26),
+            addRepositoryTabButton.heightAnchor.constraint(equalToConstant: 26),
+
+            documentView.leadingAnchor.constraint(equalTo: scrollView.contentView.leadingAnchor),
+            documentView.topAnchor.constraint(equalTo: scrollView.contentView.topAnchor),
+            documentView.bottomAnchor.constraint(equalTo: scrollView.contentView.bottomAnchor),
+            documentView.heightAnchor.constraint(equalTo: scrollView.contentView.heightAnchor),
+            documentView.widthAnchor.constraint(greaterThanOrEqualTo: scrollView.contentView.widthAnchor),
+
+            repositoryTabStack.leadingAnchor.constraint(equalTo: documentView.leadingAnchor),
+            repositoryTabStack.trailingAnchor.constraint(equalTo: documentView.trailingAnchor),
+            repositoryTabStack.topAnchor.constraint(equalTo: documentView.topAnchor),
+            repositoryTabStack.bottomAnchor.constraint(equalTo: documentView.bottomAnchor)
+        ])
+        return visual
+    }
+
+    private func makeTopBar() -> NSView {
+        let visual = NSVisualEffectView()
+        visual.material = .headerView
+        visual.blendingMode = .withinWindow
+        visual.state = .active
+
+        configureToolbarButton(openButton, symbol: "folder", action: #selector(openRepository(_:)))
+        configureToolbarButton(refreshButton, symbol: "arrow.clockwise", action: #selector(refresh(_:)))
+        configureToolbarButton(fetchButton, symbol: "arrow.down.circle", action: #selector(fetch(_:)))
+        configureToolbarButton(pushButton, symbol: "arrow.up.circle", action: #selector(push(_:)))
+        configureToolbarButton(newBranchButton, symbol: "point.3.connected.trianglepath.dotted", action: #selector(newBranch(_:)))
+        configureToolbarButton(newWorktreeButton, symbol: "square.split.2x1", action: #selector(newWorktree(_:)))
+        configureToolbarButton(languageButton, symbol: "globe", action: #selector(toggleLanguage(_:)))
+
+        repositoryLabel.font = .systemFont(ofSize: 13, weight: .semibold)
+        repositoryLabel.lineBreakMode = .byTruncatingMiddle
+        repositoryLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+
+        searchField.target = self
+        searchField.action = #selector(searchChanged(_:))
+        searchField.sendsSearchStringImmediately = true
+        searchField.widthAnchor.constraint(equalToConstant: 270).isActive = true
+
+        let stack = NSStackView(views: [
+            openButton,
+            refreshButton,
+            fetchButton,
+            pushButton,
+            newBranchButton,
+            newWorktreeButton,
+            repositoryLabel,
+            searchField,
+            languageButton
+        ])
+        stack.orientation = .horizontal
+        stack.alignment = .centerY
+        stack.spacing = 8
+        stack.edgeInsets = NSEdgeInsets(top: 10, left: 12, bottom: 8, right: 12)
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        visual.addSubview(stack)
+        NSLayoutConstraint.activate([
+            stack.leadingAnchor.constraint(equalTo: visual.leadingAnchor),
+            stack.trailingAnchor.constraint(equalTo: visual.trailingAnchor),
+            stack.topAnchor.constraint(equalTo: visual.topAnchor),
+            stack.bottomAnchor.constraint(equalTo: visual.bottomAnchor)
+        ])
+        return visual
+    }
+
+    private func configureToolbarButton(_ button: NSButton, symbol: String, action: Selector) {
+        button.target = self
+        button.action = action
+        button.bezelStyle = .texturedRounded
+        button.imagePosition = .imageLeading
+        button.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)
+        button.setContentHuggingPriority(.required, for: .horizontal)
+    }
+
+    private func rebuildRepositoryTabs() {
+        repositoryTabStack.arrangedSubviews.forEach { view in
+            repositoryTabStack.removeArrangedSubview(view)
+            view.removeFromSuperview()
+        }
+
+        for session in repositorySessions {
+            let isActive = session.id == activeSessionID
+            let container = NSBox()
+            container.boxType = .custom
+            container.cornerRadius = 6
+            container.borderWidth = 1
+            container.borderColor = isActive
+                ? NSColor.controlAccentColor.withAlphaComponent(0.55)
+                : NSColor.separatorColor
+            container.fillColor = isActive
+                ? NSColor.controlAccentColor.withAlphaComponent(0.15)
+                : NSColor.clear
+
+            let selectButton = NSButton(
+                title: "\(session.info.name) · \(session.historyLabel)",
+                target: self,
+                action: #selector(selectRepositoryTab(_:))
+            )
+            selectButton.identifier = NSUserInterfaceItemIdentifier(session.id.uuidString)
+            selectButton.isBordered = false
+            selectButton.font = .systemFont(ofSize: 11.5, weight: isActive ? .semibold : .regular)
+            selectButton.lineBreakMode = .byTruncatingMiddle
+            selectButton.toolTip = localizer.text(
+                "tabs.repository.tooltip",
+                arguments: [
+                    "path": session.info.root,
+                    "branch": session.historyLabel
+                ]
+            )
+            selectButton.isEnabled = !isBusy
+
+            let closeButton = NSButton(
+                image: NSImage(
+                    systemSymbolName: "xmark",
+                    accessibilityDescription: nil
+                ) ?? NSImage(),
+                target: self,
+                action: #selector(closeRepositoryTab(_:))
+            )
+            closeButton.identifier = NSUserInterfaceItemIdentifier(session.id.uuidString)
+            closeButton.isBordered = false
+            closeButton.imageScaling = .scaleProportionallyDown
+            closeButton.toolTip = localizer.text("tabs.close.tooltip")
+            closeButton.setAccessibilityLabel(localizer.text("tabs.close.tooltip"))
+            closeButton.isEnabled = !isBusy
+
+            let content = NSStackView(views: [selectButton, closeButton])
+            content.orientation = .horizontal
+            content.alignment = .centerY
+            content.spacing = 2
+            content.edgeInsets = NSEdgeInsets(top: 2, left: 7, bottom: 2, right: 4)
+            content.translatesAutoresizingMaskIntoConstraints = false
+            container.addSubview(content)
+            NSLayoutConstraint.activate([
+                content.leadingAnchor.constraint(equalTo: container.leadingAnchor),
+                content.trailingAnchor.constraint(equalTo: container.trailingAnchor),
+                content.topAnchor.constraint(equalTo: container.topAnchor),
+                content.bottomAnchor.constraint(equalTo: container.bottomAnchor),
+                container.heightAnchor.constraint(equalToConstant: 28),
+                container.widthAnchor.constraint(greaterThanOrEqualToConstant: 120),
+                container.widthAnchor.constraint(lessThanOrEqualToConstant: 240),
+                closeButton.widthAnchor.constraint(equalToConstant: 18)
+            ])
+            repositoryTabStack.addArrangedSubview(container)
+        }
+    }
+
+    @objc private func selectRepositoryTab(_ sender: NSButton) {
+        guard !isBusy,
+              let rawID = sender.identifier?.rawValue,
+              let id = UUID(uuidString: rawID),
+              repositorySessions.contains(where: { $0.id == id }) else {
+            return
+        }
+        activeSessionID = id
+        renderActiveSession()
+    }
+
+    @objc private func closeRepositoryTab(_ sender: NSButton) {
+        guard !isBusy,
+              let rawID = sender.identifier?.rawValue,
+              let id = UUID(uuidString: rawID),
+              let index = repositorySessions.firstIndex(where: { $0.id == id }) else {
+            return
+        }
+
+        let wasActive = id == activeSessionID
+        repositorySessions.remove(at: index)
+        if wasActive {
+            if repositorySessions.isEmpty {
+                activeSessionID = nil
+            } else {
+                activeSessionID = repositorySessions[min(index, repositorySessions.count - 1)].id
+            }
+        }
+        renderActiveSession()
+    }
+
+    private func makeSplitView() -> NSSplitView {
+        let splitView = NSSplitView()
+        splitView.isVertical = true
+        splitView.dividerStyle = .thin
+        splitView.autosaveName = "GitDeck.MainSplit"
+
+        let sidebar = makeSidebar()
+        let commits = makeCommitList()
+        let inspector = makeInspector()
+        sidebar.frame = NSRect(x: 0, y: 0, width: 250, height: 700)
+        commits.frame = NSRect(x: 250, y: 0, width: 760, height: 700)
+        inspector.frame = NSRect(x: 1010, y: 0, width: 410, height: 700)
+        splitView.addArrangedSubview(sidebar)
+        splitView.addArrangedSubview(commits)
+        splitView.addArrangedSubview(inspector)
+        splitView.setHoldingPriority(.defaultHigh, forSubviewAt: 0)
+        splitView.setHoldingPriority(.defaultHigh, forSubviewAt: 2)
+        return splitView
+    }
+
+    private func makeSidebar() -> NSView {
+        let container = NSVisualEffectView()
+        container.material = .sidebar
+        container.blendingMode = .withinWindow
+        container.state = .active
+
+        let column = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("sidebar"))
+        column.resizingMask = .autoresizingMask
+        sidebarOutline.addTableColumn(column)
+        sidebarOutline.outlineTableColumn = column
+        sidebarOutline.headerView = nil
+        sidebarOutline.rowHeight = 25
+        sidebarOutline.indentationPerLevel = 12
+        sidebarOutline.dataSource = self
+        sidebarOutline.delegate = self
+        sidebarOutline.target = self
+        sidebarOutline.doubleAction = #selector(sidebarDoubleClick(_:))
+
+        let scrollView = NSScrollView()
+        scrollView.documentView = sidebarOutline
+        scrollView.hasVerticalScroller = true
+        scrollView.drawsBackground = false
+        scrollView.translatesAutoresizingMaskIntoConstraints = false
+        container.addSubview(scrollView)
+        NSLayoutConstraint.activate([
+            scrollView.leadingAnchor.constraint(equalTo: container.leadingAnchor),
+            scrollView.trailingAnchor.constraint(equalTo: container.trailingAnchor),
+            scrollView.topAnchor.constraint(equalTo: container.topAnchor),
+            scrollView.bottomAnchor.constraint(equalTo: container.bottomAnchor)
+        ])
+        return container
+    }
+
+    private func makeCommitList() -> NSView {
+        let container = NSView()
+        summaryColumn.width = 360
+        summaryColumn.minWidth = 220
+        summaryColumn.resizingMask = [.autoresizingMask, .userResizingMask]
+        authorColumn.width = 125
+        authorColumn.minWidth = 90
+        dateColumn.width = 145
+        dateColumn.minWidth = 120
+        hashColumn.width = 82
+        hashColumn.minWidth = 70
+        refsColumn.width = 160
+        refsColumn.minWidth = 80
+
+        [summaryColumn, authorColumn, dateColumn, hashColumn, refsColumn].forEach {
+            commitTable.addTableColumn($0)
+        }
+        commitTable.dataSource = self
+        commitTable.delegate = self
+        commitTable.rowHeight = 28
+        commitTable.usesAlternatingRowBackgroundColors = true
+        commitTable.allowsMultipleSelection = false
+        commitTable.columnAutoresizingStyle = .lastColumnOnlyAutoresizingStyle
+
+        let scrollView = NSScrollView()
+        scrollView.documentView = commitTable
+        scrollView.hasVerticalScroller = true
+        scrollView.hasHorizontalScroller = true
+        scrollView.autohidesScrollers = true
+        scrollView.translatesAutoresizingMaskIntoConstraints = false
+        container.addSubview(scrollView)
+        NSLayoutConstraint.activate([
+            scrollView.leadingAnchor.constraint(equalTo: container.leadingAnchor),
+            scrollView.trailingAnchor.constraint(equalTo: container.trailingAnchor),
+            scrollView.topAnchor.constraint(equalTo: container.topAnchor),
+            scrollView.bottomAnchor.constraint(equalTo: container.bottomAnchor)
+        ])
+        return container
+    }
+
+    private func makeInspector() -> NSView {
+        let container = NSView()
+
+        inspectorTitle.font = .systemFont(ofSize: 15, weight: .semibold)
+        inspectorTitle.lineBreakMode = .byTruncatingTail
+        inspectorHelp.font = .systemFont(ofSize: 11)
+        inspectorHelp.textColor = .secondaryLabelColor
+        inspectorHelp.maximumNumberOfLines = 3
+
+        inspectorTextView.isEditable = false
+        inspectorTextView.isSelectable = true
+        inspectorTextView.drawsBackground = false
+        inspectorTextView.font = .monospacedSystemFont(ofSize: 11.5, weight: .regular)
+        inspectorTextView.textContainerInset = NSSize(width: 12, height: 12)
+
+        let scrollView = NSScrollView()
+        scrollView.documentView = inspectorTextView
+        scrollView.hasVerticalScroller = true
+        scrollView.drawsBackground = false
+
+        [inspectorTitle, inspectorHelp, scrollView].forEach {
+            $0.translatesAutoresizingMaskIntoConstraints = false
+            container.addSubview($0)
+        }
+        NSLayoutConstraint.activate([
+            inspectorTitle.leadingAnchor.constraint(equalTo: container.leadingAnchor, constant: 14),
+            inspectorTitle.trailingAnchor.constraint(equalTo: container.trailingAnchor, constant: -14),
+            inspectorTitle.topAnchor.constraint(equalTo: container.topAnchor, constant: 14),
+
+            inspectorHelp.leadingAnchor.constraint(equalTo: inspectorTitle.leadingAnchor),
+            inspectorHelp.trailingAnchor.constraint(equalTo: inspectorTitle.trailingAnchor),
+            inspectorHelp.topAnchor.constraint(equalTo: inspectorTitle.bottomAnchor, constant: 7),
+
+            scrollView.leadingAnchor.constraint(equalTo: container.leadingAnchor),
+            scrollView.trailingAnchor.constraint(equalTo: container.trailingAnchor),
+            scrollView.topAnchor.constraint(equalTo: inspectorHelp.bottomAnchor, constant: 8),
+            scrollView.bottomAnchor.constraint(equalTo: container.bottomAnchor)
+        ])
+        return container
+    }
+
+    private func makeBottomBar() -> NSView {
+        let visual = NSVisualEffectView()
+        visual.material = .headerView
+        visual.blendingMode = .withinWindow
+        visual.state = .active
+
+        progressIndicator.style = .spinning
+        progressIndicator.controlSize = .small
+        progressIndicator.isDisplayedWhenStopped = false
+
+        statusLabel.font = .systemFont(ofSize: 11)
+        statusLabel.textColor = .secondaryLabelColor
+        statusLabel.lineBreakMode = .byTruncatingMiddle
+
+        let stack = NSStackView(views: [progressIndicator, statusLabel])
+        stack.orientation = .horizontal
+        stack.alignment = .centerY
+        stack.spacing = 7
+        stack.edgeInsets = NSEdgeInsets(top: 4, left: 10, bottom: 4, right: 10)
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        visual.addSubview(stack)
+        NSLayoutConstraint.activate([
+            stack.leadingAnchor.constraint(equalTo: visual.leadingAnchor),
+            stack.trailingAnchor.constraint(lessThanOrEqualTo: visual.trailingAnchor),
+            stack.topAnchor.constraint(equalTo: visual.topAnchor),
+            stack.bottomAnchor.constraint(equalTo: visual.bottomAnchor)
+        ])
+        return visual
+    }
+
+    private func applyLocalization() {
+        window?.title = localizer.text("app.title")
+        setButton(openButton, titleKey: "toolbar.open", tooltipKey: "toolbar.open.tooltip")
+        setButton(refreshButton, titleKey: "toolbar.refresh", tooltipKey: "toolbar.refresh.tooltip")
+        setButton(fetchButton, titleKey: "toolbar.fetch", tooltipKey: "toolbar.fetch.tooltip")
+        setButton(pushButton, titleKey: "toolbar.push", tooltipKey: "toolbar.push.tooltip")
+        setButton(newBranchButton, titleKey: "toolbar.newBranch", tooltipKey: "toolbar.newBranch.tooltip")
+        setButton(newWorktreeButton, titleKey: "toolbar.newWorktree", tooltipKey: "toolbar.newWorktree.tooltip")
+        setButton(languageButton, titleKey: "toolbar.language", tooltipKey: "toolbar.language.tooltip")
+        addRepositoryTabButton.toolTip = localizer.text("tabs.add.tooltip")
+        addRepositoryTabButton.setAccessibilityLabel(localizer.text("tabs.add.tooltip"))
+        searchField.placeholderString = localizer.text("toolbar.search.placeholder")
+        searchField.toolTip = localizer.text("toolbar.search.tooltip")
+
+        summaryColumn.title = localizer.text("table.summary")
+        authorColumn.title = localizer.text("table.author")
+        dateColumn.title = localizer.text("table.date")
+        hashColumn.title = localizer.text("table.hash")
+        refsColumn.title = localizer.text("table.refs")
+        inspectorHelp.stringValue = localizer.text("inspector.help")
+
+        displayDateFormatter.locale = Locale(identifier: localizer.languageCode)
+        displayDateFormatter.timeZone = .autoupdatingCurrent
+        displayDateFormatter.dateStyle = .short
+        displayDateFormatter.timeStyle = .short
+
+        if selectedOid == nil {
+            inspectorTitle.stringValue = localizer.text("inspector.title")
+            inspectorTextView.string = localizer.text("inspector.selectCommit")
+        }
+        if snapshot == nil {
+            statusLabel.stringValue = localizer.text("status.ready")
+        } else {
+            updateRepositoryStatus()
+        }
+        rebuildSidebar()
+        commitTable.reloadData()
+        rebuildRepositoryTabs()
+    }
+
+    private func setButton(_ button: NSButton, titleKey: String, tooltipKey: String) {
+        button.title = localizer.text(titleKey)
+        button.toolTip = localizer.text(tooltipKey)
+    }
+
+    @objc func openRepository(_ sender: Any?) {
+        let panel = NSOpenPanel()
+        panel.title = localizer.text("dialog.openRepository.title")
+        panel.prompt = localizer.text("dialog.choose")
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.allowsMultipleSelection = true
+        guard panel.runModal() == .OK else { return }
+        loadRepositories(paths: panel.urls.map(\.path))
+    }
+
+    func loadRepositories(paths: [String]) {
+        guard !paths.isEmpty else { return }
+        setBusy(true, statusKey: "status.loadingRepository")
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            guard let self else { return }
+            do {
+                let loaded = try paths.map { path in
+                    let info = try self.core.discover(path: path)
+                    let snapshot = try self.core.snapshot(path: info.root)
+                    return (info, snapshot)
+                }
+                DispatchQueue.main.async {
+                    for (info, snapshot) in loaded {
+                        if let existing = self.repositorySessions.first(where: {
+                            $0.info.root == info.root
+                        }) {
+                            self.activeSessionID = existing.id
+                            if existing.followsCurrentBranch {
+                                existing.followCurrent(snapshot: snapshot)
+                            } else {
+                                existing.snapshot = snapshot
+                            }
+                        } else {
+                            let session = RepositorySession(info: info, snapshot: snapshot)
+                            self.repositorySessions.append(session)
+                            self.activeSessionID = session.id
+                        }
+                    }
+                    self.renderActiveSession()
+                    self.setBusy(false)
+                }
+            } catch {
+                DispatchQueue.main.async {
+                    self.setBusy(false)
+                    self.present(error: error)
+                }
+            }
+        }
+    }
+
+    @objc private func refresh(_ sender: Any?) {
+        refreshRepository()
+    }
+
+    private func refreshRepository() {
+        guard let session = activeSession else { return }
+        let sessionID = session.id
+        let root = session.info.root
+        let followsCurrentBranch = session.followsCurrentBranch
+        let historyRevision = session.historyRevision
+        setBusy(true, statusKey: "status.loadingRepository")
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            guard let self else { return }
+            do {
+                let snapshot = try self.core.snapshot(path: root)
+                let commits = followsCurrentBranch
+                    ? snapshot.commits
+                    : try self.core.commitHistory(path: root, revision: historyRevision)
+                DispatchQueue.main.async {
+                    guard let session = self.repositorySessions.first(where: {
+                        $0.id == sessionID
+                    }) else {
+                        self.setBusy(false)
+                        return
+                    }
+                    if followsCurrentBranch {
+                        session.followCurrent(snapshot: snapshot)
+                    } else {
+                        session.snapshot = snapshot
+                        session.commits = commits
+                    }
+                    self.renderActiveSession()
+                    self.setBusy(false)
+                }
+            } catch {
+                DispatchQueue.main.async {
+                    self.setBusy(false)
+                    self.present(error: error)
+                }
+            }
+        }
+    }
+
+    private func renderActiveSession() {
+        guard let session = activeSession else {
+            visibleCommits = []
+            sidebarRoots = []
+            searchField.stringValue = ""
+            repositoryLabel.stringValue = ""
+            commitTable.reloadData()
+            sidebarOutline.reloadData()
+            inspectorTitle.stringValue = localizer.text("inspector.title")
+            inspectorTextView.string = localizer.text("inspector.selectCommit")
+            statusLabel.stringValue = localizer.text("status.ready")
+            updateControlState()
+            return
+        }
+
+        searchField.stringValue = session.filterQuery
+        applyFilter(session.filterQuery)
+        rebuildSidebar()
+        repositoryLabel.stringValue = [
+            session.info.name,
+            session.historyLabel
+        ]
+        .compactMap { $0 }
+        .joined(separator: "  ·  ")
+        updateRepositoryStatus()
+        if !session.filterQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            updateFilteredStatus()
+        }
+        updateControlState()
+
+        if let selectedOid = session.selectedOid,
+           let index = visibleCommits.firstIndex(where: { $0.oid == selectedOid }) {
+            commitTable.selectRowIndexes(IndexSet(integer: index), byExtendingSelection: false)
+            loadSelectedCommit()
+        } else if !visibleCommits.isEmpty {
+            commitTable.selectRowIndexes(IndexSet(integer: 0), byExtendingSelection: false)
+            loadSelectedCommit()
+        } else {
+            session.selectedOid = nil
+            inspectorTitle.stringValue = localizer.text("inspector.title")
+            inspectorTextView.string = localizer.text("inspector.selectCommit")
+        }
+    }
+
+    private func updateRepositoryStatus() {
+        guard let session = activeSession else { return }
+        let snapshot = session.snapshot
+        if session.commits.isEmpty {
+            statusLabel.stringValue = localizer.text("status.emptyRepository")
+            return
+        }
+        let sync: String
+        if session.followsCurrentBranch {
+            sync = localizer.text(
+                "status.repositoryLoaded",
+                arguments: [
+                    "branch": session.historyLabel,
+                    "count": String(session.commits.count),
+                    "ahead": String(snapshot.ahead),
+                    "behind": String(snapshot.behind)
+                ]
+            )
+        } else {
+            sync = localizer.text(
+                "status.branchPreview",
+                arguments: [
+                    "branch": session.historyLabel,
+                    "count": String(session.commits.count),
+                    "current": snapshot.currentBranch ?? "HEAD"
+                ]
+            )
+        }
+        let cleanliness = localizer.text(
+            snapshot.isClean ? "status.repositoryClean" : "status.repositoryDirty"
+        )
+        statusLabel.stringValue = "\(sync) · \(cleanliness)"
+    }
+
+    private func setBusy(_ busy: Bool, statusKey: String? = nil, arguments: [String: String] = [:]) {
+        isBusy = busy
+        if busy {
+            progressIndicator.startAnimation(nil)
+        } else {
+            progressIndicator.stopAnimation(nil)
+        }
+        if let statusKey {
+            statusLabel.stringValue = localizer.text(statusKey, arguments: arguments)
+        }
+        updateControlState()
+    }
+
+    private func updateControlState() {
+        let hasRepository = repositoryInfo != nil
+        addRepositoryTabButton.isEnabled = !isBusy
+        openButton.isEnabled = !isBusy
+        refreshButton.isEnabled = hasRepository && !isBusy
+        fetchButton.isEnabled = hasRepository && !isBusy
+        pushButton.isEnabled = hasRepository && !isBusy
+        newBranchButton.isEnabled = hasRepository && !isBusy
+        newWorktreeButton.isEnabled = hasRepository && !isBusy
+        languageButton.isEnabled = !isBusy
+        searchField.isEnabled = hasRepository && !isBusy
+        rebuildRepositoryTabs()
+    }
+
+    @objc private func searchChanged(_ sender: NSSearchField) {
+        activeSession?.filterQuery = sender.stringValue
+        applyFilter(sender.stringValue)
+        if sender.stringValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            updateRepositoryStatus()
+        } else {
+            updateFilteredStatus()
+        }
+    }
+
+    private func applyFilter(_ query: String) {
+        let normalized = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if normalized.isEmpty {
+            visibleCommits = allCommits
+        } else {
+            visibleCommits = allCommits.filter { commit in
+                [commit.summary, commit.author, commit.oid, commit.shortOid, commit.decorations]
+                    .contains { $0.lowercased().contains(normalized) }
+            }
+        }
+        commitTable.reloadData()
+    }
+
+    private func updateFilteredStatus() {
+        statusLabel.stringValue = localizer.text(
+            "status.filteredCount",
+            arguments: [
+                "visible": String(visibleCommits.count),
+                "total": String(allCommits.count)
+            ]
+        )
+    }
+
+    @objc private func toggleLanguage(_ sender: Any?) {
+        localizer.toggleLanguage()
+        applyLocalization()
+        onLanguageChanged?()
+    }
+
+    @objc private func fetch(_ sender: Any?) {
+        run(request: CommandRequest(command: "fetch"))
+    }
+
+    @objc private func push(_ sender: Any?) {
+        run(request: CommandRequest(command: "push"))
+    }
+
+    @objc private func newBranch(_ sender: Any?) {
+        guard let name = Prompt.single(
+            localizer: localizer,
+            titleKey: "dialog.branch.title",
+            labelKey: "dialog.branch.name"
+        ) else { return }
+        var request = CommandRequest(command: "createBranch")
+        request.name = name
+        request.startPoint = "HEAD"
+        run(request: request)
+    }
+
+    @objc private func newWorktree(_ sender: Any?) {
+        let defaultBranch = "worktree/new"
+        let defaultPath = defaultWorktreePath(name: "new")
+        guard let (branch, path) = Prompt.pair(
+            localizer: localizer,
+            titleKey: "dialog.worktree.title",
+            firstLabelKey: "dialog.worktree.branch",
+            firstDefault: defaultBranch,
+            secondLabelKey: "dialog.worktree.path",
+            secondDefault: defaultPath
+        ) else { return }
+        var request = CommandRequest(command: "createWorktree")
+        request.name = branch
+        request.path = path
+        request.startPoint = "HEAD"
+        request.createBranch = true
+        run(request: request)
+    }
+
+    private func defaultWorktreePath(name: String) -> String {
+        let repositoryName = repositoryInfo?.name ?? "repository"
+        let safeName = name.replacingOccurrences(of: "/", with: "-")
+        let documents = FileManager.default.urls(
+            for: .documentDirectory,
+            in: .userDomainMask
+        ).first ?? URL(fileURLWithPath: NSTemporaryDirectory())
+        return documents
+            .appendingPathComponent("Worktrees")
+            .appendingPathComponent("\(repositoryName)-\(safeName)")
+            .path
+    }
+
+    private func loadSelectedCommit() {
+        let row = commitTable.selectedRow
+        guard row >= 0, row < visibleCommits.count,
+              let session = activeSession else {
+            return
+        }
+        let sessionID = session.id
+        let root = session.info.root
+        let commit = visibleCommits[row]
+        selectedOid = commit.oid
+        inspectorTitle.stringValue = commit.summary
+        inspectorTextView.string = localizer.text(
+            "status.loadingCommit",
+            arguments: ["oid": commit.shortOid]
+        )
+
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            guard let self else { return }
+            do {
+                let detail = try self.core.commitDetail(path: root, oid: commit.oid)
+                DispatchQueue.main.async {
+                    guard self.activeSessionID == sessionID,
+                          self.selectedOid == detail.oid else {
+                        return
+                    }
+                    self.inspectorTextView.string = detail.text
+                }
+            } catch {
+                DispatchQueue.main.async {
+                    guard self.activeSessionID == sessionID,
+                          self.selectedOid == commit.oid else {
+                        return
+                    }
+                    self.inspectorTextView.string = self.errorText(error)
+                }
+            }
+        }
+    }
+
+    private func rebuildSidebar() {
+        guard let snapshot else {
+            sidebarRoots = []
+            sidebarOutline.reloadData()
+            return
+        }
+
+        let local = snapshot.references
+            .filter { $0.kind == "local" }
+            .map { reference in
+                SidebarNode(
+                    id: reference.fullName,
+                    title: reference.isCurrent ? "✓ \(reference.name)" : reference.name,
+                    kind: .branch,
+                    reference: reference
+                )
+            }
+        let remote = snapshot.references
+            .filter { $0.kind == "remote" }
+            .map { reference in
+                SidebarNode(
+                    id: reference.fullName,
+                    title: reference.name,
+                    kind: .branch,
+                    reference: reference
+                )
+            }
+        let tags = snapshot.references
+            .filter { $0.kind == "tag" }
+            .map { reference in
+                SidebarNode(
+                    id: reference.fullName,
+                    title: reference.name,
+                    kind: .tag,
+                    reference: reference
+                )
+            }
+        let worktrees = snapshot.worktrees.map { worktree in
+            let name = worktree.branch ?? URL(fileURLWithPath: worktree.path).lastPathComponent
+            return SidebarNode(
+                id: worktree.path,
+                title: worktree.isCurrent ? "✓ \(name)" : name,
+                kind: .worktree,
+                worktree: worktree
+            )
+        }
+
+        sidebarRoots = [
+            SidebarNode(
+                id: "local",
+                title: localizer.text("sidebar.localBranches"),
+                kind: .group,
+                children: local
+            ),
+            SidebarNode(
+                id: "remote",
+                title: localizer.text("sidebar.remoteBranches"),
+                kind: .group,
+                children: remote
+            ),
+            SidebarNode(
+                id: "tags",
+                title: localizer.text("sidebar.tags"),
+                kind: .group,
+                children: tags
+            ),
+            SidebarNode(
+                id: "worktrees",
+                title: localizer.text("sidebar.worktrees"),
+                kind: .group,
+                children: worktrees
+            )
+        ]
+        sidebarOutline.reloadData()
+        sidebarRoots.forEach { sidebarOutline.expandItem($0) }
+        if let historyReferenceID = activeSession?.historyReferenceID,
+           let historyNode = sidebarRoots
+               .flatMap(\.children)
+               .first(where: { $0.id == historyReferenceID }) {
+            let row = sidebarOutline.row(forItem: historyNode)
+            if row >= 0 {
+                sidebarOutline.selectRowIndexes(
+                    IndexSet(integer: row),
+                    byExtendingSelection: false
+                )
+            }
+        }
+    }
+
+    private func commitContextMenu(for row: Int) -> NSMenu? {
+        guard row >= 0, row < visibleCommits.count, let root = repositoryInfo?.root else {
+            return nil
+        }
+        let commit = visibleCommits[row]
+        let context = CommandContext(kind: "commit", oid: commit.oid)
+        do {
+            let commands = try core.availableCommands(path: root, context: context)
+            return makeMenu(commands: commands) { descriptor in
+                MenuCommandPayload(
+                    descriptor: descriptor,
+                    context: context,
+                    oid: commit.oid
+                )
+            }
+        } catch {
+            statusLabel.stringValue = errorText(error)
+            return nil
+        }
+    }
+
+    private func sidebarContextMenu(for row: Int) -> NSMenu? {
+        guard row >= 0, let node = sidebarOutline.item(atRow: row) as? SidebarNode,
+              let root = repositoryInfo?.root else {
+            return nil
+        }
+
+        let context: CommandContext
+        if let reference = node.reference {
+            context = CommandContext(
+                kind: "branch",
+                refName: reference.name,
+                referenceKind: reference.kind,
+                isCurrent: reference.isCurrent
+            )
+        } else if node.worktree != nil {
+            context = CommandContext(kind: "worktree")
+        } else {
+            return nil
+        }
+
+        do {
+            let commands = try core.availableCommands(path: root, context: context)
+            return makeMenu(commands: commands) { descriptor in
+                MenuCommandPayload(
+                    descriptor: descriptor,
+                    context: context,
+                    reference: node.reference,
+                    worktree: node.worktree
+                )
+            }
+        } catch {
+            statusLabel.stringValue = errorText(error)
+            return nil
+        }
+    }
+
+    private func makeMenu(
+        commands: [CommandDescriptor],
+        payload: (CommandDescriptor) -> MenuCommandPayload
+    ) -> NSMenu {
+        let menu = NSMenu()
+        menu.autoenablesItems = false
+        var previousGroup: String?
+
+        for descriptor in commands {
+            if let previousGroup, previousGroup != descriptor.group {
+                menu.addItem(.separator())
+            }
+            previousGroup = descriptor.group
+
+            let item = NSMenuItem(
+                title: localizer.text(descriptor.titleKey),
+                action: #selector(handleContextCommand(_:)),
+                keyEquivalent: ""
+            )
+            item.target = self
+            item.representedObject = payload(descriptor)
+            item.isEnabled = descriptor.enabled && !isBusy
+            item.image = commandImage(id: descriptor.id, risk: descriptor.risk)
+
+            var tooltip = localizer.text(descriptor.descriptionKey)
+            tooltip += "\n\(localizer.text("dialog.preview.example")): "
+            tooltip += localizer.text(descriptor.exampleKey)
+            if let disabledReasonKey = descriptor.disabledReasonKey {
+                tooltip += "\n\n\(localizer.text(disabledReasonKey))"
+            }
+            item.toolTip = tooltip
+            menu.addItem(item)
+        }
+        return menu
+    }
+
+    private func commandImage(id: String, risk: String) -> NSImage? {
+        let symbol: String
+        if risk == "destructive" {
+            symbol = "exclamationmark.triangle.fill"
+        } else {
+            switch id {
+            case "copyHash": symbol = "doc.on.doc"
+            case "cherryPick": symbol = "arrow.turn.down.right"
+            case "revert": symbol = "arrow.uturn.backward.circle"
+            case "createBranch", "trackRemoteBranch": symbol = "point.3.connected.trianglepath.dotted"
+            case "createWorktree", "createWorktreeForBranch": symbol = "square.split.2x1"
+            case "switchBranch": symbol = "arrow.right.circle"
+            case "setUpstream": symbol = "link"
+            case "push", "forcePushWithLease": symbol = "arrow.up.circle"
+            case "fetch": symbol = "arrow.down.circle"
+            case "openWorktree": symbol = "folder"
+            default: symbol = "info.circle"
+            }
+        }
+        return NSImage(systemSymbolName: symbol, accessibilityDescription: nil)
+    }
+
+    @objc private func handleContextCommand(_ sender: NSMenuItem) {
+        guard let payload = sender.representedObject as? MenuCommandPayload else { return }
+        let id = payload.descriptor.id
+
+        if id == "copyHash", let oid = payload.oid {
+            NSPasteboard.general.clearContents()
+            NSPasteboard.general.setString(oid, forType: .string)
+            statusLabel.stringValue = localizer.text(
+                "status.copiedHash",
+                arguments: ["oid": String(oid.prefix(8))]
+            )
+            return
+        }
+
+        if id == "openWorktree", let path = payload.worktree?.path {
+            NSWorkspace.shared.open(URL(fileURLWithPath: path))
+            return
+        }
+
+        guard var request = request(for: payload) else { return }
+        request.createBranch = id == "createWorktree"
+        run(request: request)
+    }
+
+    private func request(for payload: MenuCommandPayload) -> CommandRequest? {
+        let id = payload.descriptor.id
+        var request = CommandRequest(command: id)
+
+        switch id {
+        case "cherryPick", "revert", "removeLatestKeepChanges":
+            request.oid = payload.oid
+        case "squashLatestTwo":
+            guard let oid = payload.oid,
+                  let commit = allCommits.first(where: { $0.oid == oid }),
+                  let message = Prompt.single(
+                    localizer: localizer,
+                    titleKey: "dialog.squash.title",
+                    labelKey: "dialog.squash.message",
+                    defaultValue: commit.summary
+                  ) else { return nil }
+            request.oid = oid
+            request.message = message
+        case "createBranch":
+            guard let name = Prompt.single(
+                localizer: localizer,
+                titleKey: "dialog.branch.title",
+                labelKey: "dialog.branch.name"
+            ) else { return nil }
+            request.name = name
+            request.startPoint = payload.oid ?? "HEAD"
+        case "createWorktree":
+            let suffix = payload.oid.map { String($0.prefix(8)) } ?? "new"
+            guard let (branch, path) = Prompt.pair(
+                localizer: localizer,
+                titleKey: "dialog.worktree.title",
+                firstLabelKey: "dialog.worktree.branch",
+                firstDefault: "worktree/\(suffix)",
+                secondLabelKey: "dialog.worktree.path",
+                secondDefault: defaultWorktreePath(name: suffix)
+            ) else { return nil }
+            request.name = branch
+            request.path = path
+            request.startPoint = payload.oid ?? "HEAD"
+        case "createWorktreeForBranch":
+            guard let branch = payload.reference?.name,
+                  let path = Prompt.single(
+                    localizer: localizer,
+                    titleKey: "dialog.worktree.title",
+                    labelKey: "dialog.worktree.path",
+                    defaultValue: defaultWorktreePath(name: branch)
+                  ) else { return nil }
+            request.branch = branch
+            request.path = path
+        case "switchBranch":
+            request.branch = payload.reference?.name
+        case "setUpstream":
+            guard let branch = payload.reference?.name,
+                  let upstream = Prompt.single(
+                    localizer: localizer,
+                    titleKey: "dialog.upstream.title",
+                    labelKey: "dialog.upstream.value",
+                    defaultValue: payload.reference?.upstream ?? "origin/\(branch)"
+                  ) else { return nil }
+            request.branch = branch
+            request.upstream = upstream
+        case "trackRemoteBranch":
+            guard let upstream = payload.reference?.name else { return nil }
+            let defaultName = upstream.split(separator: "/", maxSplits: 1)
+                .dropFirst()
+                .first
+                .map(String.init) ?? upstream
+            guard let name = Prompt.single(
+                localizer: localizer,
+                titleKey: "dialog.track.title",
+                labelKey: "dialog.track.localName",
+                defaultValue: defaultName
+            ) else { return nil }
+            request.name = name
+            request.upstream = upstream
+        case "fetch":
+            if let refName = payload.reference?.name {
+                request.remote = refName.split(separator: "/", maxSplits: 1).first.map(String.init)
+            }
+        case "push", "forcePushWithLease":
+            break
+        default:
+            return nil
+        }
+        return request
+    }
+
+    private func run(request: CommandRequest) {
+        guard let root = repositoryInfo?.root else { return }
+        setBusy(
+            true,
+            statusKey: "status.runningCommand",
+            arguments: ["command": localizer.text("command.\(request.command).title")]
+        )
+
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            guard let self else { return }
+            do {
+                let preview = try self.core.preview(path: root, request: request)
+                DispatchQueue.main.async {
+                    self.setBusy(false)
+                    if preview.requiresConfirmation && !self.confirm(preview: preview) {
+                        self.updateRepositoryStatus()
+                        return
+                    }
+                    self.execute(request: request, preview: preview)
+                }
+            } catch {
+                DispatchQueue.main.async {
+                    self.setBusy(false)
+                    self.present(error: error)
+                }
+            }
+        }
+    }
+
+    private func confirm(preview: CommandPreview) -> Bool {
+        let alert = NSAlert()
+        alert.alertStyle = preview.risk == "destructive" ? .critical : .warning
+        alert.messageText = localizer.text(preview.titleKey, arguments: preview.arguments)
+
+        var lines = [
+            localizer.text(preview.descriptionKey, arguments: preview.arguments),
+            "",
+            "\(localizer.text("dialog.preview.example")): \(localizer.text(preview.exampleKey, arguments: preview.arguments))"
+        ]
+        if !preview.warnings.isEmpty {
+            lines.append("")
+            lines.append(localizer.text("dialog.preview.warning"))
+            lines.append(contentsOf: preview.warnings.map {
+                "• \(localizer.text($0.key, arguments: $0.arguments))"
+            })
+        }
+        if !preview.commandLines.isEmpty {
+            lines.append("")
+            lines.append(localizer.text("dialog.preview.commands"))
+            lines.append(contentsOf: preview.commandLines)
+        }
+        alert.informativeText = lines.joined(separator: "\n")
+        alert.addButton(withTitle: localizer.text("dialog.run"))
+        alert.addButton(withTitle: localizer.text("dialog.cancel"))
+        return alert.runModal() == .alertFirstButtonReturn
+    }
+
+    private func execute(request: CommandRequest, preview: CommandPreview) {
+        guard let root = repositoryInfo?.root else { return }
+        setBusy(
+            true,
+            statusKey: "status.runningCommand",
+            arguments: ["command": localizer.text(preview.titleKey)]
+        )
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            guard let self else { return }
+            do {
+                let result = try self.core.execute(path: root, request: request)
+                DispatchQueue.main.async {
+                    self.setBusy(false)
+                    self.show(result: result)
+                    if request.command == "switchBranch" {
+                        self.activeSession?.followsCurrentBranch = true
+                    }
+                    self.refreshRepository()
+                }
+            } catch {
+                DispatchQueue.main.async {
+                    self.setBusy(false)
+                    self.present(error: error)
+                    self.refreshRepository()
+                }
+            }
+        }
+    }
+
+    private func show(result: OperationResult) {
+        let summary = localizer.text(result.summaryKey, arguments: result.arguments)
+        statusLabel.stringValue = summary
+        inspectorTitle.stringValue = localizer.text("dialog.result.title")
+        var details = [summary]
+        if !result.details.isEmpty {
+            details.append("")
+            details.append(result.details)
+        }
+        if let recoveryRef = result.recoveryRef {
+            details.append("")
+            details.append(
+                localizer.text("dialog.recovery", arguments: ["recovery": recoveryRef])
+            )
+        }
+        inspectorTextView.string = details.joined(separator: "\n")
+    }
+
+    private func present(error: Error) {
+        let alert = NSAlert()
+        alert.alertStyle = .critical
+        alert.messageText = localizer.text("dialog.error.title")
+        alert.informativeText = errorText(error)
+        alert.addButton(withTitle: localizer.text("dialog.close"))
+        alert.runModal()
+    }
+
+    private func errorText(_ error: Error) -> String {
+        guard let failure = error as? CoreFailure else {
+            return error.localizedDescription
+        }
+        let message = localizer.text(failure.key, arguments: failure.arguments)
+        return failure.details.isEmpty ? message : "\(message)\n\n\(failure.details)"
+    }
+
+    private func previewHistory(reference: ReferenceSummary) {
+        guard let session = activeSession else { return }
+        let sessionID = session.id
+        let root = session.info.root
+        setBusy(
+            true,
+            statusKey: "status.loadingBranch",
+            arguments: ["branch": reference.name]
+        )
+
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            guard let self else { return }
+            do {
+                let commits = try self.core.commitHistory(
+                    path: root,
+                    revision: reference.fullName
+                )
+                DispatchQueue.main.async {
+                    guard let session = self.repositorySessions.first(where: {
+                        $0.id == sessionID
+                    }) else {
+                        self.setBusy(false)
+                        return
+                    }
+                    session.commits = commits
+                    session.historyRevision = reference.fullName
+                    session.historyLabel = reference.name
+                    session.historyReferenceID = reference.fullName
+                    session.followsCurrentBranch = reference.kind == "local"
+                        && reference.isCurrent
+                    session.selectedOid = nil
+                    self.renderActiveSession()
+                    self.setBusy(false)
+                }
+            } catch {
+                DispatchQueue.main.async {
+                    self.setBusy(false)
+                    self.present(error: error)
+                }
+            }
+        }
+    }
+
+    @objc private func sidebarDoubleClick(_ sender: Any?) {
+        let row = sidebarOutline.clickedRow >= 0
+            ? sidebarOutline.clickedRow
+            : sidebarOutline.selectedRow
+        guard row >= 0, let node = sidebarOutline.item(atRow: row) as? SidebarNode else { return }
+        if let reference = node.reference, node.kind == .branch {
+            previewHistory(reference: reference)
+        } else if let worktree = node.worktree {
+            NSWorkspace.shared.open(URL(fileURLWithPath: worktree.path))
+        }
+    }
+}
+
+extension MainWindowController: NSTableViewDataSource, NSTableViewDelegate {
+    func numberOfRows(in tableView: NSTableView) -> Int {
+        visibleCommits.count
+    }
+
+    func tableView(
+        _ tableView: NSTableView,
+        viewFor tableColumn: NSTableColumn?,
+        row: Int
+    ) -> NSView? {
+        guard row >= 0, row < visibleCommits.count, let tableColumn else { return nil }
+        let commit = visibleCommits[row]
+        let identifier = tableColumn.identifier
+        let cell: NSTableCellView
+        if let reused = tableView.makeView(withIdentifier: identifier, owner: self) as? NSTableCellView {
+            cell = reused
+        } else {
+            cell = NSTableCellView()
+            cell.identifier = identifier
+            let field = NSTextField(labelWithString: "")
+            field.lineBreakMode = .byTruncatingTail
+            field.translatesAutoresizingMaskIntoConstraints = false
+            cell.textField = field
+            cell.addSubview(field)
+            NSLayoutConstraint.activate([
+                field.leadingAnchor.constraint(equalTo: cell.leadingAnchor, constant: 7),
+                field.trailingAnchor.constraint(equalTo: cell.trailingAnchor, constant: -5),
+                field.centerYAnchor.constraint(equalTo: cell.centerYAnchor)
+            ])
+        }
+
+        let value: String
+        switch identifier.rawValue {
+        case "summary":
+            value = commit.isHead ? "● \(commit.summary)" : commit.summary
+            cell.textField?.font = .systemFont(ofSize: 12, weight: commit.isHead ? .semibold : .regular)
+        case "author":
+            value = commit.author
+            cell.textField?.font = .systemFont(ofSize: 11.5)
+        case "date":
+            value = formattedDate(commit.committerDate)
+            cell.textField?.font = .systemFont(ofSize: 11.5)
+        case "hash":
+            value = commit.shortOid
+            cell.textField?.font = .monospacedSystemFont(ofSize: 11, weight: .regular)
+        case "refs":
+            value = commit.decorations
+            cell.textField?.font = .systemFont(ofSize: 11)
+        default:
+            value = ""
+        }
+        cell.textField?.stringValue = value
+        cell.toolTip = [commit.summary, commit.decorations]
+            .filter { !$0.isEmpty }
+            .joined(separator: "\n")
+        return cell
+    }
+
+    func tableViewSelectionDidChange(_ notification: Notification) {
+        loadSelectedCommit()
+    }
+
+    private func formattedDate(_ value: String) -> String {
+        guard let date = isoDateFormatter.date(from: value) else { return value }
+        return displayDateFormatter.string(from: date)
+    }
+}
+
+extension MainWindowController: NSOutlineViewDataSource, NSOutlineViewDelegate {
+    func outlineView(_ outlineView: NSOutlineView, numberOfChildrenOfItem item: Any?) -> Int {
+        if let node = item as? SidebarNode {
+            return node.children.count
+        }
+        return sidebarRoots.count
+    }
+
+    func outlineView(_ outlineView: NSOutlineView, child index: Int, ofItem item: Any?) -> Any {
+        if let node = item as? SidebarNode {
+            return node.children[index]
+        }
+        return sidebarRoots[index]
+    }
+
+    func outlineView(_ outlineView: NSOutlineView, isItemExpandable item: Any) -> Bool {
+        (item as? SidebarNode)?.children.isEmpty == false
+    }
+
+    func outlineView(
+        _ outlineView: NSOutlineView,
+        viewFor tableColumn: NSTableColumn?,
+        item: Any
+    ) -> NSView? {
+        guard let node = item as? SidebarNode else { return nil }
+        let identifier = NSUserInterfaceItemIdentifier(
+            node.kind == .group ? "SidebarGroupCell" : "SidebarItemCell"
+        )
+        let cell: NSTableCellView
+        if let reused = outlineView.makeView(withIdentifier: identifier, owner: self) as? NSTableCellView {
+            cell = reused
+        } else {
+            cell = NSTableCellView()
+            cell.identifier = identifier
+            let field = NSTextField(labelWithString: "")
+            field.lineBreakMode = .byTruncatingMiddle
+            field.translatesAutoresizingMaskIntoConstraints = false
+            cell.textField = field
+            cell.addSubview(field)
+            NSLayoutConstraint.activate([
+                field.leadingAnchor.constraint(equalTo: cell.leadingAnchor, constant: 4),
+                field.trailingAnchor.constraint(equalTo: cell.trailingAnchor, constant: -5),
+                field.centerYAnchor.constraint(equalTo: cell.centerYAnchor)
+            ])
+        }
+        cell.textField?.stringValue = node.title
+        if node.kind == .group {
+            cell.textField?.font = .systemFont(ofSize: 10, weight: .semibold)
+            cell.textField?.textColor = .secondaryLabelColor
+        } else {
+            cell.textField?.font = .systemFont(ofSize: 12)
+            cell.textField?.textColor = .labelColor
+        }
+        if let reference = node.reference, node.kind == .branch {
+            var lines = [localizer.text("sidebar.branchPreview.tooltip")]
+            if let upstream = reference.upstream {
+                lines.append(
+                    localizer.text("sidebar.upstream", arguments: ["upstream": upstream])
+                )
+            }
+            cell.toolTip = lines.joined(separator: "\n")
+        } else if let worktree = node.worktree {
+            cell.toolTip = worktree.path
+        } else {
+            cell.toolTip = node.title
+        }
+        return cell
+    }
+
+    func outlineView(_ outlineView: NSOutlineView, shouldSelectItem item: Any) -> Bool {
+        (item as? SidebarNode)?.kind != .group
+    }
+}
