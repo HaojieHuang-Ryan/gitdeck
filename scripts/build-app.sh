@@ -36,6 +36,7 @@ mkdir -p "$APP_OUTPUT/Contents/Resources"
 
 cp "$SWIFT_BINARY_DIR/GitDeck" "$APP_OUTPUT/Contents/MacOS/GitDeck"
 cp "$PROJECT_ROOT/app/Info.plist" "$APP_OUTPUT/Contents/Info.plist"
+cp "$PROJECT_ROOT/app/GitDeck.icns" "$APP_OUTPUT/Contents/Resources/GitDeck.icns"
 cp -R "$PROJECT_ROOT/Sources/GitDeck/Resources/en.lproj" "$APP_OUTPUT/Contents/Resources/"
 cp -R "$PROJECT_ROOT/Sources/GitDeck/Resources/zh-Hans.lproj" "$APP_OUTPUT/Contents/Resources/"
 

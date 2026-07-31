@@ -10,6 +10,8 @@
     <string>GitDeck</string>
     <key>CFBundleIdentifier</key>
     <string>com.haojiehuang.gitdeck</string>
+    <key>CFBundleIconFile</key>
+    <string>GitDeck.icns</string>
     <key>CFBundleInfoDictionaryVersion</key>
     <string>6.0</string>
     <key>CFBundleName</key>
