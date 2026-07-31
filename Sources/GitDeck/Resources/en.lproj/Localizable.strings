@@ -56,10 +56,12 @@
 "inspector.section.changes" = "Changes";
 "inspector.metadata.author" = "Author";
 "inspector.metadata.email" = "Email";
-"inspector.metadata.authoredAt" = "Authored";
+"inspector.metadata.authoredAt" = "Change created";
+"inspector.metadata.authoredAt.tooltip" = "When the author originally created this change.";
 "inspector.metadata.committer" = "Committer";
 "inspector.metadata.committerEmail" = "Committer email";
-"inspector.metadata.committedAt" = "Committed";
+"inspector.metadata.committedAt" = "Commit recorded";
+"inspector.metadata.committedAt.tooltip" = "When this commit was written to the current history. Rebase, cherry-pick, or amend can change it.";
 "inspector.noMessage" = "No additional commit message.";
 "inspector.filesChanged" = "Files: {count}";
 "inspector.binary" = "Binary";

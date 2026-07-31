@@ -56,10 +56,12 @@
 "inspector.section.changes" = "变更概览";
 "inspector.metadata.author" = "作者";
 "inspector.metadata.email" = "邮箱";
-"inspector.metadata.authoredAt" = "作者时间";
+"inspector.metadata.authoredAt" = "变更创建时间";
+"inspector.metadata.authoredAt.tooltip" = "作者最初创建这次变更的时间。";
 "inspector.metadata.committer" = "提交者";
 "inspector.metadata.committerEmail" = "提交者邮箱";
-"inspector.metadata.committedAt" = "提交时间";
+"inspector.metadata.committedAt" = "提交记录时间";
+"inspector.metadata.committedAt.tooltip" = "这条提交写入当前历史的时间；Rebase、Cherry-pick 或 Amend 后可能变化。";
 "inspector.noMessage" = "没有额外的提交说明。";
 "inspector.filesChanged" = "文件：{count}";
 "inspector.binary" = "二进制";

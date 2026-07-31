@@ -225,7 +225,10 @@ final class MainWindowController: NSWindowController {
         searchField.target = self
         searchField.action = #selector(searchChanged(_:))
         searchField.sendsSearchStringImmediately = true
-        searchField.widthAnchor.constraint(equalToConstant: 270).isActive = true
+        searchField.controlSize = .large
+        searchField.font = .systemFont(ofSize: 14)
+        searchField.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        searchField.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
         let stack = NSStackView(views: [
             openButton,
@@ -239,7 +242,7 @@ final class MainWindowController: NSWindowController {
         ])
         stack.orientation = .horizontal
         stack.alignment = .centerY
-        stack.distribution = .equalSpacing
+        stack.distribution = .fillProportionally
         stack.spacing = 8
         stack.edgeInsets = NSEdgeInsets(top: 10, left: 12, bottom: 8, right: 12)
         stack.translatesAutoresizingMaskIntoConstraints = false
@@ -250,6 +253,25 @@ final class MainWindowController: NSWindowController {
             stack.topAnchor.constraint(equalTo: visual.topAnchor),
             stack.bottomAnchor.constraint(equalTo: visual.bottomAnchor)
         ])
+        searchField.widthAnchor.constraint(
+            equalTo: stack.widthAnchor,
+            multiplier: 1.0 / 4.0
+        ).isActive = true
+        searchField.heightAnchor.constraint(
+            equalTo: stack.heightAnchor,
+            multiplier: 0.55
+        ).isActive = true
+        [
+            openButton,
+            refreshButton,
+            fetchButton,
+            pushButton,
+            newBranchButton,
+            newWorktreeButton,
+            languageButton
+        ].forEach {
+            $0.heightAnchor.constraint(equalTo: searchField.heightAnchor).isActive = true
+        }
         return visual
     }
 
@@ -257,9 +279,11 @@ final class MainWindowController: NSWindowController {
         button.target = self
         button.action = action
         button.bezelStyle = .texturedRounded
+        button.controlSize = .large
+        button.font = .systemFont(ofSize: 14)
         button.imagePosition = .imageLeading
         button.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)
-        button.setContentHuggingPriority(.required, for: .horizontal)
+        button.setContentHuggingPriority(.defaultLow, for: .horizontal)
     }
 
     private func rebuildRepositoryTabs() {
@@ -311,6 +335,7 @@ final class MainWindowController: NSWindowController {
             content.alignment = .centerY
             content.spacing = 2
             content.edgeInsets = NSEdgeInsets(top: 2, left: 7, bottom: 2, right: 4)
+            content.setContentHuggingPriority(.required, for: .horizontal)
             content.translatesAutoresizingMaskIntoConstraints = false
             container.addSubview(content)
             NSLayoutConstraint.activate([
@@ -319,8 +344,6 @@ final class MainWindowController: NSWindowController {
                 content.topAnchor.constraint(equalTo: container.topAnchor),
                 content.bottomAnchor.constraint(equalTo: container.bottomAnchor),
                 container.heightAnchor.constraint(equalToConstant: 28),
-                container.widthAnchor.constraint(greaterThanOrEqualToConstant: 120),
-                container.widthAnchor.constraint(lessThanOrEqualToConstant: 240),
                 closeButton.widthAnchor.constraint(equalToConstant: 18)
             ])
             repositoryTabStack.addArrangedSubview(container)
@@ -695,8 +718,13 @@ final class MainWindowController: NSWindowController {
         let label = NSTextField(labelWithString: localizer.text(labelKey))
         label.font = .systemFont(ofSize: 11, weight: .medium)
         label.textColor = .secondaryLabelColor
+        label.toolTip = toolTip
         let valueField = makeInspectorText(value)
         valueField.toolTip = toolTip
+        if let toolTip {
+            label.setAccessibilityHelp(toolTip)
+            valueField.setAccessibilityHelp(toolTip)
+        }
         valueField.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         let row = NSStackView(views: [label, valueField])
         row.setContentHuggingPriority(.required, for: .vertical)
@@ -712,7 +740,7 @@ final class MainWindowController: NSWindowController {
             row.orientation = .horizontal
             row.alignment = .firstBaseline
             row.spacing = 10
-            label.widthAnchor.constraint(equalToConstant: 76).isActive = true
+            label.widthAnchor.constraint(equalToConstant: 96).isActive = true
         }
         return row
     }
@@ -738,7 +766,10 @@ final class MainWindowController: NSWindowController {
                 makeMetadataRow(
                     labelKey: "inspector.metadata.authoredAt",
                     value: formattedDate(detail.authorDate),
-                    toolTip: detail.authorDate,
+                    toolTip: [
+                        localizer.text("inspector.metadata.authoredAt.tooltip"),
+                        detail.authorDate
+                    ].joined(separator: "\n"),
                     compact: compact
                 )
             )
@@ -763,7 +794,10 @@ final class MainWindowController: NSWindowController {
             makeMetadataRow(
                 labelKey: "inspector.metadata.committedAt",
                 value: formattedDate(detail.committerDate),
-                toolTip: detail.committerDate,
+                toolTip: [
+                    localizer.text("inspector.metadata.committedAt.tooltip"),
+                    detail.committerDate
+                ].joined(separator: "\n"),
                 compact: compact
             )
         )
@@ -1985,7 +2019,7 @@ extension MainWindowController: NSSplitViewDelegate {
         case 1:
             return min(
                 max(proposedPosition, centerPane.frame.minX + 400),
-                splitView.bounds.maxX - splitView.dividerThickness - 300
+                splitView.bounds.maxX - splitView.dividerThickness - 180
             )
         default:
             return proposedPosition
