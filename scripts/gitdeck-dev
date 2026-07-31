@@ -1,0 +1,695 @@
+#!/bin/zsh
+
+set -euo pipefail
+
+readonly SCRIPT_PATH="${0:A}"
+readonly PROJECT_ROOT="${SCRIPT_PATH:h:h}"
+readonly RUST_MANIFEST="$PROJECT_ROOT/rust-core/Cargo.toml"
+readonly RUST_TARGET="aarch64-apple-darwin"
+readonly RUST_TARGET_DIR="$PROJECT_ROOT/rust-core/target"
+readonly RESOURCE_ROOT="$PROJECT_ROOT/Sources/GitDeck/Resources"
+readonly INFO_PLIST="$PROJECT_ROOT/app/Info.plist"
+readonly APP_ICON="$PROJECT_ROOT/app/GitDeck.icns"
+readonly SWIFT_BUILD_DIR="$PROJECT_ROOT/.build"
+readonly DIST_DIR="$PROJECT_ROOT/dist"
+readonly APP_OUTPUT="$DIST_DIR/GitDeck.app"
+readonly APP_EXECUTABLE="$APP_OUTPUT/Contents/MacOS/GitDeck"
+readonly DEFAULT_JOBS=4
+
+# Locks live in the shared Git directory so parallel worktrees serialize only
+# high-load or app-instance-sensitive operations while keeping outputs isolated.
+typeset -A HELD_LOCKS
+
+print_help() {
+    cat <<'EOF'
+Usage: ./scripts/gitdeck-dev <command> [options]
+
+Commands:
+  build <debug|release> [--jobs N]   Build and package the app.
+  demo [--jobs N] [--] [repo ...]   Reuse the running app, or build debug and launch it.
+  verify [--jobs N]                  Run checks required by the current diff.
+  clean                              Clean only this worktree's generated outputs.
+  finish --push-main [--jobs N]      After user authorization, publish and remove this worktree.
+  help                               Show this help.
+
+Builds use 4 parallel jobs by default. Configure a stable local signing identity with:
+  git config --local gitdeck.codesignIdentity "GitDeck Local Development"
+EOF
+}
+
+die() {
+    echo "error: $*" >&2
+    exit 1
+}
+
+usage_error() {
+    echo "error: $*" >&2
+    print_help >&2
+    exit 2
+}
+
+require_project_root() {
+    if [ ! -f "$PROJECT_ROOT/Package.swift" ] || [ ! -f "$RUST_MANIFEST" ]; then
+        die "GitDeck project root could not be verified: $PROJECT_ROOT"
+    fi
+}
+
+require_commands() {
+    local executable
+    for executable in "$@"; do
+        command -v "$executable" >/dev/null 2>&1 || die "$executable is required."
+    done
+}
+
+validate_jobs() {
+    local jobs="$1"
+    case "$jobs" in
+        ""|*[!0-9]*) die "jobs must be a positive integer: $jobs" ;;
+    esac
+    [ "$jobs" -gt 0 ] || die "jobs must be greater than zero."
+}
+
+cargo_executable() {
+    local cargo_command="${CARGO:-cargo}"
+    local cargo_path
+    cargo_path="$(command -v "$cargo_command" 2>/dev/null || true)"
+    [ -n "$cargo_path" ] || die "cargo is required. Install Rust with rustup or set CARGO."
+    echo "$cargo_path"
+}
+
+git_common_dir() {
+    local common_dir
+    common_dir="$(git -C "$PROJECT_ROOT" rev-parse --git-common-dir)"
+    if [[ "$common_dir" != /* ]]; then
+        common_dir="$PROJECT_ROOT/$common_dir"
+    fi
+    (cd "$common_dir" && pwd)
+}
+
+acquire_lock() {
+    local lock_name="$1"
+    local lock_root="$(git_common_dir)/gitdeck-locks"
+    local lock_dir="$lock_root/$lock_name"
+    local owner_pid=""
+    local waited=0
+
+    mkdir -p "$lock_root"
+    while ! mkdir "$lock_dir" 2>/dev/null; do
+        owner_pid=""
+        if [ -f "$lock_dir/pid" ]; then
+            IFS= read -r owner_pid < "$lock_dir/pid" || true
+        fi
+
+        if [[ "$owner_pid" == <-> ]] && ! kill -0 "$owner_pid" 2>/dev/null; then
+            case "$lock_dir" in
+                "$lock_root"/*) rm -r "$lock_dir" ;;
+                *) die "refusing to remove unexpected lock path: $lock_dir" ;;
+            esac
+            continue
+        fi
+
+        if [ "$waited" -eq 0 ]; then
+            echo "Waiting for GitDeck $lock_name lock held by PID ${owner_pid:-unknown}..."
+        fi
+        [ "$waited" -lt 900 ] || die "timed out waiting for GitDeck $lock_name lock."
+        sleep 1
+        waited=$((waited + 1))
+    done
+
+    echo "$$" > "$lock_dir/pid"
+    echo "$PROJECT_ROOT" > "$lock_dir/worktree"
+    HELD_LOCKS[$lock_name]="$lock_dir"
+}
+
+release_lock() {
+    local lock_name="$1"
+    local lock_dir="${HELD_LOCKS[$lock_name]-}"
+    local owner_pid=""
+
+    [ -n "$lock_dir" ] || return
+    if [ -f "$lock_dir/pid" ]; then
+        IFS= read -r owner_pid < "$lock_dir/pid" || true
+    fi
+    if [ "$owner_pid" = "$$" ] && [ -d "$lock_dir" ]; then
+        rm -r "$lock_dir"
+    fi
+    unset "HELD_LOCKS[$lock_name]"
+}
+
+release_all_locks() {
+    local lock_name
+    for lock_name in ${(k)HELD_LOCKS}; do
+        release_lock "$lock_name"
+    done
+}
+
+trap release_all_locks EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+# A repo-local identity keeps the app's designated requirement stable across
+# rebuilds without committing machine-specific certificate material.
+resolve_signing_identity() {
+    local identity
+    local identities
+    identity="$(git -C "$PROJECT_ROOT" config --local --get gitdeck.codesignIdentity 2>/dev/null || true)"
+    if [ -z "$identity" ]; then
+        echo "warning: using ad-hoc signing; macOS privacy grants may repeat after rebuilds." >&2
+        print -r -- "-"
+        return
+    fi
+
+    identities="$(security find-identity -v -p codesigning)"
+    if ! grep -Fq "\"$identity\"" <<< "$identities"; then
+        die "configured signing identity is not valid in the keychain: $identity"
+    fi
+    print -r -- "$identity"
+}
+
+package_app() {
+    local swift_binary="$1"
+    local signing_identity="$2"
+    local localization_dirs=("$RESOURCE_ROOT"/*.lproj(N))
+
+    [ "${#localization_dirs[@]}" -gt 0 ] || die "no localization resources found in $RESOURCE_ROOT."
+    mkdir -p "$DIST_DIR"
+
+    (
+        set -euo pipefail
+
+        local staging_root="$(mktemp -d "$DIST_DIR/.GitDeck-build.XXXXXX")"
+        local staging_app="$staging_root/GitDeck.app"
+        local previous_app="$staging_root/Previous-GitDeck.app"
+        local install_succeeded=0
+        local preserve_staging=0
+
+        cleanup_package() {
+            if [ -e "$previous_app" ] && [ "$install_succeeded" -ne 1 ]; then
+                if [ ! -e "$APP_OUTPUT" ] && mv "$previous_app" "$APP_OUTPUT"; then
+                    echo "Restored the previous app after packaging failed." >&2
+                else
+                    preserve_staging=1
+                    echo "Previous app retained for recovery at $previous_app." >&2
+                fi
+            fi
+
+            if [ "$preserve_staging" -eq 0 ] && [ -d "$staging_root" ]; then
+                case "$staging_root" in
+                    "$DIST_DIR"/.GitDeck-build.*) rm -r "$staging_root" ;;
+                    *) echo "Refusing to remove unexpected staging path: $staging_root" >&2 ;;
+                esac
+            fi
+        }
+        trap cleanup_package EXIT
+        trap 'exit 130' INT
+        trap 'exit 143' TERM
+
+        mkdir -p "$staging_app/Contents/MacOS" "$staging_app/Contents/Resources"
+        cp "$swift_binary" "$staging_app/Contents/MacOS/GitDeck"
+        cp "$INFO_PLIST" "$staging_app/Contents/Info.plist"
+        cp "$APP_ICON" "$staging_app/Contents/Resources/GitDeck.icns"
+
+        local localization_dir
+        for localization_dir in "${localization_dirs[@]}"; do
+            cp -R "$localization_dir" "$staging_app/Contents/Resources/"
+        done
+
+        plutil -lint "$staging_app/Contents/Info.plist"
+        codesign --force --sign "$signing_identity" "$staging_app"
+        codesign --verify --strict "$staging_app"
+
+        if [ -e "$APP_OUTPUT" ]; then
+            mv "$APP_OUTPUT" "$previous_app"
+        fi
+        if ! mv "$staging_app" "$APP_OUTPUT"; then
+            die "failed to install the newly built app at $APP_OUTPUT."
+        fi
+        install_succeeded=1
+    )
+}
+
+build_app() {
+    local configuration="$1"
+    local jobs="$2"
+    local cargo_path="$(cargo_executable)"
+    local rust_library_dir="$RUST_TARGET_DIR/$RUST_TARGET/$configuration"
+    local rust_library="$rust_library_dir/libgitdeck_core.a"
+    local macos_deployment_target
+    local signing_identity
+    local cargo_profile_arguments=()
+
+    case "$configuration" in
+        debug|release) ;;
+        *) die "unsupported build configuration: $configuration" ;;
+    esac
+    validate_jobs "$jobs"
+    [ "$(uname -m)" = "arm64" ] || die "GitDeck builds require an Apple Silicon Mac."
+    require_commands swift codesign plutil security mktemp
+
+    local required_path
+    for required_path in "$RUST_MANIFEST" "$PROJECT_ROOT/Package.swift" "$INFO_PLIST" "$APP_ICON" "$RESOURCE_ROOT"; do
+        [ -e "$required_path" ] || die "required build input is missing: $required_path"
+    done
+
+    macos_deployment_target="$(plutil -extract LSMinimumSystemVersion raw "$INFO_PLIST")"
+    signing_identity="$(resolve_signing_identity)"
+    if [ "$configuration" = "release" ]; then
+        cargo_profile_arguments+=(--release)
+    fi
+
+    echo "Building GitDeck ($configuration, $jobs jobs)..."
+    MACOSX_DEPLOYMENT_TARGET="$macos_deployment_target" "$cargo_path" build \
+        --locked \
+        --jobs "$jobs" \
+        --manifest-path "$RUST_MANIFEST" \
+        --target "$RUST_TARGET" \
+        --target-dir "$RUST_TARGET_DIR" \
+        "${cargo_profile_arguments[@]}"
+
+    [ -f "$rust_library" ] || die "Rust build did not produce $rust_library."
+
+    swift build \
+        --package-path "$PROJECT_ROOT" \
+        --scratch-path "$SWIFT_BUILD_DIR" \
+        --configuration "$configuration" \
+        --jobs "$jobs" \
+        -Xlinker "-L$rust_library_dir"
+
+    local swift_binary_dir
+    swift_binary_dir="$(swift build \
+        --package-path "$PROJECT_ROOT" \
+        --scratch-path "$SWIFT_BUILD_DIR" \
+        --configuration "$configuration" \
+        --show-bin-path)"
+    local swift_binary="$swift_binary_dir/GitDeck"
+    [ -x "$swift_binary" ] || die "Swift build did not produce $swift_binary."
+
+    package_app "$swift_binary" "$signing_identity"
+    echo "$APP_OUTPUT"
+}
+
+build_with_lock() {
+    local configuration="$1"
+    local jobs="$2"
+    acquire_lock build
+    build_app "$configuration" "$jobs"
+    release_lock build
+}
+
+# Demo launches are repository-wide singletons because macOS identifies every
+# worktree build by the same bundle identifier.
+app_pids_for_executable() {
+    local executable="$1"
+    ps -axo pid=,command= | while read -r pid command; do
+        if [[ "$command" == "$executable"* ]]; then
+            echo "$pid"
+        fi
+    done
+}
+
+open_demo() {
+    if [ "$#" -gt 0 ]; then
+        open -a "$APP_OUTPUT" -- "$@"
+    else
+        open "$APP_OUTPUT"
+    fi
+}
+
+# The caller holds the demo lock so a user launch cannot race the smoke app.
+run_smoke_check_locked() {
+    require_commands git open ps pgrep
+    if pgrep -x GitDeck >/dev/null 2>&1; then
+        die "close the running GitDeck app before the automated smoke check."
+    fi
+
+    (
+        set -euo pipefail
+
+        local temp_root="${TMPDIR:-/tmp}"
+        local smoke_prefix="${temp_root%/}/gitdeck-smoke."
+        local smoke_repo="$(mktemp -d "${smoke_prefix}XXXXXX")"
+        local smoke_pid=""
+
+        cleanup_smoke() {
+            if [ -n "$smoke_pid" ] && kill -0 "$smoke_pid" 2>/dev/null; then
+                kill "$smoke_pid" 2>/dev/null || true
+                local shutdown_attempt
+                for shutdown_attempt in {1..20}; do
+                    kill -0 "$smoke_pid" 2>/dev/null || break
+                    sleep 0.1
+                done
+                if kill -0 "$smoke_pid" 2>/dev/null; then
+                    kill -KILL "$smoke_pid" 2>/dev/null || true
+                fi
+            fi
+            case "$smoke_repo" in
+                "$smoke_prefix"*) [ ! -d "$smoke_repo" ] || rm -r "$smoke_repo" ;;
+                *) echo "Refusing to remove unexpected smoke path: $smoke_repo" >&2 ;;
+            esac
+        }
+        trap cleanup_smoke EXIT
+        trap 'exit 130' INT
+        trap 'exit 143' TERM
+
+        git -C "$smoke_repo" init --quiet
+        open -n "$APP_OUTPUT" --args "$smoke_repo"
+
+        local attempt
+        for attempt in {1..20}; do
+            smoke_pid="$(app_pids_for_executable "$APP_EXECUTABLE" | head -n 1 || true)"
+            [ -z "$smoke_pid" ] || break
+            sleep 0.5
+        done
+
+        [ -n "$smoke_pid" ] && kill -0 "$smoke_pid" 2>/dev/null || \
+            die "GitDeck did not remain running during the smoke check."
+
+        local process_command="$(ps -p "$smoke_pid" -o command=)"
+        [[ "$process_command" == *"$smoke_repo"* ]] || \
+            die "GitDeck did not receive the smoke repository argument."
+
+        sleep 2
+        kill -0 "$smoke_pid" 2>/dev/null || die "GitDeck exited during the smoke check."
+        echo "GitDeck smoke check passed."
+    )
+}
+
+validation_base() {
+    if git -C "$PROJECT_ROOT" rev-parse --verify --quiet refs/remotes/origin/main >/dev/null; then
+        echo "origin/main"
+    elif git -C "$PROJECT_ROOT" rev-parse --verify --quiet refs/heads/main >/dev/null; then
+        echo "main"
+    fi
+}
+
+# Validation policy is centralized here so agents cannot silently omit checks
+# when the changed layer expands.
+collect_changed_files() {
+    local base="$1"
+    {
+        if [ -n "$base" ]; then
+            git -C "$PROJECT_ROOT" diff --name-only "$base"...HEAD
+        fi
+        git -C "$PROJECT_ROOT" diff --name-only
+        git -C "$PROJECT_ROOT" diff --cached --name-only
+        git -C "$PROJECT_ROOT" ls-files --others --exclude-standard
+    } | LC_ALL=C sort -u
+}
+
+verify_changes() {
+    local jobs="$1"
+    local base="$(validation_base)"
+    local rust_checks=0
+    local app_build=0
+    local smoke_check=0
+    local changed_files=("${(@f)$(collect_changed_files "$base")}")
+
+    validate_jobs "$jobs"
+    zsh -n "$SCRIPT_PATH"
+    if [ -n "$base" ]; then
+        git -C "$PROJECT_ROOT" diff --check "$base"...HEAD
+    fi
+    git -C "$PROJECT_ROOT" diff --check
+    git -C "$PROJECT_ROOT" diff --cached --check
+
+    local changed_file
+    for changed_file in "${changed_files[@]}"; do
+        case "$changed_file" in
+            rust-core/Cargo.toml|rust-core/Cargo.lock)
+                rust_checks=1
+                app_build=1
+                smoke_check=1
+                ;;
+            rust-core/*)
+                rust_checks=1
+                ;;
+            Sources/GitDeck/*|Sources/GitDeckCoreFFI/*|Package.swift|app/*|scripts/*)
+                app_build=1
+                smoke_check=1
+                ;;
+        esac
+    done
+
+    if [ "$rust_checks" -eq 0 ] && [ "$app_build" -eq 0 ]; then
+        echo "No code paths require compilation; diff checks passed."
+        return
+    fi
+
+    if [ "$smoke_check" -eq 1 ]; then
+        acquire_lock demo
+    fi
+    acquire_lock build
+    if [ "$rust_checks" -eq 1 ]; then
+        local cargo_path="$(cargo_executable)"
+        "$cargo_path" fmt --manifest-path "$RUST_MANIFEST" --check
+        "$cargo_path" clippy --locked --jobs "$jobs" --manifest-path "$RUST_MANIFEST" \
+            --target-dir "$RUST_TARGET_DIR" --all-targets -- -D warnings
+        "$cargo_path" test --locked --jobs "$jobs" --manifest-path "$RUST_MANIFEST" \
+            --target-dir "$RUST_TARGET_DIR"
+    fi
+    if [ "$app_build" -eq 1 ]; then
+        build_app release "$jobs"
+    fi
+    release_lock build
+
+    if [ "$smoke_check" -eq 1 ]; then
+        run_smoke_check_locked
+        release_lock demo
+    fi
+}
+
+# Cleanup resolves every target from this script's worktree root. It never uses
+# a shared target directory or enumerates sibling worktrees.
+clean_current_outputs() {
+    local cargo_path="$(cargo_executable)"
+    local generated_dir
+
+    require_commands swift ps
+    [ -z "$(app_pids_for_executable "$APP_EXECUTABLE")" ] || \
+        die "close this worktree's running GitDeck app before cleaning."
+
+    "$cargo_path" clean --manifest-path "$RUST_MANIFEST" --target-dir "$RUST_TARGET_DIR"
+    swift package --package-path "$PROJECT_ROOT" --scratch-path "$SWIFT_BUILD_DIR" clean
+
+    for generated_dir in "$SWIFT_BUILD_DIR" "$DIST_DIR"; do
+        case "$generated_dir" in
+            "$PROJECT_ROOT/.build"|"$PROJECT_ROOT/dist")
+                [ ! -e "$generated_dir" ] || rm -r "$generated_dir"
+                ;;
+            *) die "refusing to remove unexpected generated path: $generated_dir" ;;
+        esac
+    done
+    echo "Cleaned generated outputs only in $PROJECT_ROOT"
+}
+
+clean_with_lock() {
+    acquire_lock build
+    clean_current_outputs
+    release_lock build
+}
+
+find_main_worktree() {
+    local current_worktree=""
+    local line
+    while IFS= read -r line; do
+        case "$line" in
+            "worktree "*) current_worktree="${line#worktree }" ;;
+            "branch refs/heads/main") echo "$current_worktree"; return ;;
+        esac
+    done < <(git -C "$PROJECT_ROOT" worktree list --porcelain)
+}
+
+ensure_no_git_operation() {
+    local state_name
+    local state_path
+    for state_name in rebase-merge rebase-apply MERGE_HEAD CHERRY_PICK_HEAD REVERT_HEAD; do
+        state_path="$(git -C "$PROJECT_ROOT" rev-parse --git-path "$state_name")"
+        [ ! -e "$state_path" ] || die "Git operation is still in progress: $state_name"
+    done
+}
+
+# Publishing is intentionally resumable: every failure before remote success
+# leaves the task branch/worktree intact, and only a verified push unlocks cleanup.
+finish_task() {
+    local jobs="$1"
+    local -x GIT_TERMINAL_PROMPT=0
+    local branch="$(git -C "$PROJECT_ROOT" symbolic-ref --quiet --short HEAD || true)"
+    local task_root="$PROJECT_ROOT"
+    local main_worktree="$(find_main_worktree)"
+    local attempt=1
+    local pushed_head=""
+    local remote_before=""
+    local remote_after=""
+
+    [[ "$branch" == agent/* ]] || die "finish must run from an agent/* task branch."
+    [ -n "$main_worktree" ] || die "the main worktree could not be found."
+    [ "$main_worktree" != "$task_root" ] || die "finish cannot run from the main worktree."
+    git -C "$PROJECT_ROOT" remote get-url origin >/dev/null 2>&1 || die "origin remote is required."
+
+    acquire_lock publish
+
+    # Recheck mutable state after acquiring the cross-worktree publish lock.
+    [ -z "$(git -C "$task_root" status --porcelain --untracked-files=all)" ] || \
+        die "commit all task changes before finish."
+    [ -z "$(git -C "$main_worktree" status --porcelain --untracked-files=all)" ] || \
+        die "the main worktree must be clean before finish."
+    ensure_no_git_operation
+
+    while [ "$attempt" -le 3 ]; do
+        echo "Publish attempt $attempt of 3..."
+        git -C "$PROJECT_ROOT" fetch origin main
+        remote_before="$(git -C "$PROJECT_ROOT" rev-parse origin/main)"
+
+        git -C "$PROJECT_ROOT" merge-base --is-ancestor \
+            "$(git -C "$main_worktree" rev-parse main)" origin/main || \
+            die "local main contains commits that are not on origin/main."
+        git -C "$main_worktree" merge --ff-only origin/main
+        git -C "$PROJECT_ROOT" rebase origin/main
+        verify_changes "$jobs"
+        pushed_head="$(git -C "$PROJECT_ROOT" rev-parse HEAD)"
+
+        if git -C "$PROJECT_ROOT" push origin HEAD:main; then
+            git -C "$PROJECT_ROOT" fetch origin main
+            remote_after="$(git -C "$PROJECT_ROOT" rev-parse origin/main)"
+            git -C "$PROJECT_ROOT" merge-base --is-ancestor "$pushed_head" "$remote_after" || \
+                die "origin/main does not contain the pushed task commit."
+            break
+        fi
+
+        git -C "$PROJECT_ROOT" fetch origin main
+        remote_after="$(git -C "$PROJECT_ROOT" rev-parse origin/main)"
+        if git -C "$PROJECT_ROOT" merge-base --is-ancestor "$pushed_head" "$remote_after"; then
+            break
+        fi
+        [ "$remote_after" != "$remote_before" ] || die "push failed without a concurrent main update."
+
+        attempt=$((attempt + 1))
+    done
+
+    [ "$attempt" -le 3 ] || die "push did not succeed after 3 attempts."
+
+    git -C "$main_worktree" merge --ff-only origin/main
+    clean_with_lock
+    [ -z "$(git -C "$task_root" status --porcelain --untracked-files=all)" ] || \
+        die "task worktree is not clean after generated output cleanup."
+
+    cd "$main_worktree"
+    git worktree remove "$task_root"
+    git branch -d "$branch"
+    release_lock publish
+    echo "Published $pushed_head to origin/main and removed worktree $task_root"
+}
+
+cmd_build() {
+    [ "$#" -ge 1 ] || usage_error "build requires debug or release."
+    local configuration="$1"
+    local jobs="$DEFAULT_JOBS"
+    shift
+
+    while [ "$#" -gt 0 ]; do
+        case "$1" in
+            --jobs)
+                [ "$#" -ge 2 ] || usage_error "--jobs requires a value."
+                jobs="$2"
+                shift 2
+                ;;
+            *) usage_error "unknown build argument: $1" ;;
+        esac
+    done
+    build_with_lock "$configuration" "$jobs"
+}
+
+cmd_demo() {
+    local jobs="$DEFAULT_JOBS"
+    while [ "$#" -gt 0 ]; do
+        case "$1" in
+            --jobs)
+                [ "$#" -ge 2 ] || usage_error "--jobs requires a value."
+                jobs="$2"
+                shift 2
+                ;;
+            --)
+                shift
+                break
+                ;;
+            -*) usage_error "unknown demo argument: $1" ;;
+            *) break ;;
+        esac
+    done
+    validate_jobs "$jobs"
+    require_commands open pgrep ps
+
+    acquire_lock demo
+    if [ -n "$(app_pids_for_executable "$APP_EXECUTABLE")" ]; then
+        open_demo "$@"
+        release_lock demo
+        echo "Reused the running GitDeck demo. Close it before rebuilding code changes."
+        return
+    fi
+    if pgrep -x GitDeck >/dev/null 2>&1; then
+        die "another GitDeck build is running; close it before launching this worktree."
+    fi
+
+    build_with_lock debug "$jobs"
+    open_demo "$@"
+    release_lock demo
+}
+
+cmd_verify() {
+    local jobs="$DEFAULT_JOBS"
+    while [ "$#" -gt 0 ]; do
+        case "$1" in
+            --jobs)
+                [ "$#" -ge 2 ] || usage_error "--jobs requires a value."
+                jobs="$2"
+                shift 2
+                ;;
+            *) usage_error "unknown verify argument: $1" ;;
+        esac
+    done
+    verify_changes "$jobs"
+}
+
+cmd_clean() {
+    [ "$#" -eq 0 ] || usage_error "clean does not accept arguments."
+    clean_with_lock
+}
+
+cmd_finish() {
+    local jobs="$DEFAULT_JOBS"
+    local confirmed=0
+    while [ "$#" -gt 0 ]; do
+        case "$1" in
+            --push-main)
+                confirmed=1
+                shift
+                ;;
+            --jobs)
+                [ "$#" -ge 2 ] || usage_error "--jobs requires a value."
+                jobs="$2"
+                shift 2
+                ;;
+            *) usage_error "unknown finish argument: $1" ;;
+        esac
+    done
+    [ "$confirmed" -eq 1 ] || usage_error "finish requires the explicit --push-main flag."
+    validate_jobs "$jobs"
+    finish_task "$jobs"
+}
+
+require_project_root
+
+command_name="${1:-help}"
+if [ "$#" -gt 0 ]; then
+    shift
+fi
+
+case "$command_name" in
+    build) cmd_build "$@" ;;
+    demo) cmd_demo "$@" ;;
+    verify) cmd_verify "$@" ;;
+    clean) cmd_clean "$@" ;;
+    finish) cmd_finish "$@" ;;
+    help|-h|--help) print_help ;;
+    *) usage_error "unknown command: $command_name" ;;
+esac

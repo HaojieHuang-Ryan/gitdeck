@@ -31,13 +31,9 @@ final class Localizer {
     }
 
     private func bundle(for language: String) -> Bundle? {
-        let containers = [Bundle.module, Bundle.main]
-        for container in containers {
-            if let path = container.path(forResource: language, ofType: "lproj"),
-               let languageBundle = Bundle(path: path) {
-                return languageBundle
-            }
+        guard let path = Bundle.main.path(forResource: language, ofType: "lproj") else {
+            return nil
         }
-        return nil
+        return Bundle(path: path)
     }
 }

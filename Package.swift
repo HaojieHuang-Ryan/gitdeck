@@ -20,9 +20,7 @@ let package = Package(
             name: "GitDeck",
             dependencies: ["GitDeckCoreFFI"],
             path: "Sources/GitDeck",
-            resources: [
-                .process("Resources")
-            ]
+            exclude: ["Resources"]
         )
     ],
     swiftLanguageModes: [.v5]

@@ -58,7 +58,13 @@ refs/gitdeck/undo/<timestamp>-<short-oid>
 ```bash
 git clone https://github.com/HaojieHuang-Ryan/gitdeck.git
 cd gitdeck
-./scripts/build-app.sh
+./scripts/gitdeck-dev build release
+```
+
+如需更快的本地调试构建：
+
+```bash
+./scripts/gitdeck-dev build debug
 ```
 
 生成：
@@ -67,26 +73,56 @@ cd gitdeck
 dist/GitDeck.app
 ```
 
-本地构建使用 ad-hoc 签名，仅用于 Demo。
+构建默认最多使用 4 个并发 job，避免 Swift 和 Rust 同时占满全部 CPU。可以用
+`--jobs N` 显式调整。不同 worktree 共用仓库级构建锁，因此多个 Agent 不会同时执行
+高负载构建；每个 worktree 的 `.build/`、`rust-core/target/` 和 `dist/` 仍相互隔离。
+
+未配置证书时使用 ad-hoc 签名；这种签名在每次重建后可能再次触发 macOS 的
+Documents 访问授权。长期本地开发按以下方式创建稳定的本机签名身份：
+
+1. 打开“钥匙串访问”，选择“钥匙串访问 → 证书助理 → 创建证书”。
+2. 名称填写 `GitDeck Local Development`，身份类型选择“自签名根证书”，证书类型
+   选择“代码签名”，并勾选“让我覆盖默认值”。
+3. 有效期建议设为 3650 天，其余密钥和扩展设置保留默认值，最后存入“登录”钥匙串。
+4. 双击新证书，在“信任”中把“代码签名”设为“始终信任”；展开证书并确认其下方
+   存在同名私钥。
+5. 为当前 clone 配置证书名称：
+
+```bash
+git config --local gitdeck.codesignIdentity "GitDeck Local Development"
+```
+
+首次构建访问该私钥时，在钥匙串弹窗中选择“始终允许”。证书和私钥只保存在本机
+钥匙串中，不提交到仓库。不要删除并重新创建该证书，否则 macOS 会把后续构建视为
+新的签名身份。
 
 ## 运行
 
 直接弹出目录选择：
 
 ```bash
-./scripts/run-demo.sh
+./scripts/gitdeck-dev demo
 ```
+
+`demo` 默认使用增量 debug 构建。当前 worktree 的 Demo 已在运行时会复用同一个实例，
+通过 macOS 打开事件传入新的仓库；修改代码后先关闭它，再次运行命令即可重建。
 
 打开指定仓库：
 
 ```bash
-./scripts/run-demo.sh /path/to/repository
+./scripts/gitdeck-dev demo /path/to/repository
 ```
 
 也可以一次打开多个仓库标签：
 
 ```bash
-./scripts/run-demo.sh /path/to/web /path/to/api
+./scripts/gitdeck-dev demo /path/to/web /path/to/api
+```
+
+如果仓库路径可能以 `-` 开头，请在路径前使用 `--` 分隔脚本参数：
+
+```bash
+./scripts/gitdeck-dev demo -- /path/to/repository
 ```
 
 如需使用自定义 Git，可直接运行可执行文件并设置：
@@ -95,6 +131,36 @@ dist/GitDeck.app
 GITDECK_GIT_PATH=/opt/homebrew/bin/git \
   ./dist/GitDeck.app/Contents/MacOS/GitDeck /path/to/repository
 ```
+
+## 清理构建产物
+
+统一清理 Rust 的 `rust-core/target/`、Swift 的 `.build/` 和打包输出 `dist/`：
+
+```bash
+./scripts/gitdeck-dev clean
+```
+
+该命令只清理当前 worktree 的产物，不会删除其他并行 Agent worktree 的缓存。运行中的
+当前 Demo 会阻止清理，避免删除正在使用的可执行文件。
+
+## 开发自动化
+
+`scripts/gitdeck-dev` 是唯一公开入口；运行 `./scripts/gitdeck-dev help` 查看完整命令。
+提交前按实际 diff 执行所需检查：
+
+```bash
+./scripts/gitdeck-dev verify
+```
+
+用户明确授权当前任务 push 后，Agent 使用以下单一命令执行 fetch、rebase、验证、
+push、并发更新重试，并在远端确认成功后清理当前任务 worktree 和本地分支：
+
+```bash
+./scripts/gitdeck-dev finish --push-main
+```
+
+冲突、验证失败或 push 失败时会保留任务 worktree，便于诊断和恢复；不会 force push
+`main`，也不会清理其他 worktree 的构建产物。
 
 ## Demo 边界
 

@@ -31,7 +31,7 @@
 - `Sources/GitDeck/` 只负责窗口、展示状态、交互、可访问性、本地化和显式确认；不得直接启动 Git 进程或复制 Rust 中的 Git 业务规则。
 - `rust-core/` 是仓库发现、数据读取、命令注册、参数校验、风险判断、预览、执行和恢复策略的唯一实现。
 - `Sources/GitDeckCoreFFI/` 只定义稳定、最小的 C ABI；不得放业务逻辑。
-- `scripts/` 只放构建、运行和开发工具，不承载产品逻辑。
+- `scripts/gitdeck-dev` 是构建、运行、验证、清理和任务收尾的唯一公开自动化入口，不承载产品逻辑。新增稳定流程时优先扩展其子命令，不新增同级包装脚本或脚本调用链。
 - UI 不得根据字符串或重复条件自行推断命令是否可用；命令可用性、风险等级和禁用原因由 Rust core 返回。
 
 ## FFI 与本地化契约
@@ -85,9 +85,9 @@
 
 - 每个任务在首次 push 前整理为一个意图明确的 commit。未进入 `main` 的后续修改 amend 到该 commit；进入 `main` 后再发现问题，创建最小 repair commit，不改写 `main` 历史。
 - 所有 Agent 都可以在获得用户对当前任务的明确 push 授权后更新 `origin/main`，不设固定集成 Agent。
-- push 前必须执行：`git fetch origin main`，将当前任务分支 rebase 到最新 `origin/main`，解决冲突，重跑受影响验证，再使用普通 fast-forward push 将当前 `HEAD` 更新到 `origin/main`。
-- 建议从任务分支使用 `git push origin HEAD:main`。禁止 force push `main`，禁止用 merge commit 绕过 rebase，禁止用管理员权限绕过远端保护。
-- 若 push 因其他 Agent 抢先更新 `main` 而被拒绝，当前 Agent 自动重新 fetch、rebase、解决冲突、验证并重试，无需再次申请同一任务的 push 授权。
+- 获得 push 授权后必须从任务 worktree 执行 `./scripts/gitdeck-dev finish --push-main`。该命令统一执行 fetch、rebase、按 diff 验证、普通 fast-forward push、远端结果确认、并发更新重试、主 checkout 快进，以及当前任务 worktree 的构建产物和本地分支清理；不得用提示词临时拼接同一流程。
+- rebase 冲突或验证失败时命令保留任务 worktree 和分支。Agent 按本节冲突规则处理并重新验证后，再次执行同一命令；无需再次申请同一任务的 push 授权。
+- 禁止 force push `main`，禁止用 merge commit 绕过 rebase，禁止用管理员权限绕过远端保护。
 - push 授权仅覆盖当前任务对应的 Git push；不自动授权发布、创建或重跑 workflow、修改仓库设置及其他远端操作。
 - push 成功后才清理对应 worktree 和本地分支；失败或阻塞时保留现场。
 
@@ -109,13 +109,9 @@
 
 ## 验证
 
-- 先运行最相关的快速验证，再按变更风险扩大；不得把“命令能运行”当作功能已验证。
-- Rust 变更至少运行：
-    - `cargo fmt --manifest-path rust-core/Cargo.toml --check`
-    - `cargo clippy --manifest-path rust-core/Cargo.toml --all-targets -- -D warnings`
-    - `cargo test --manifest-path rust-core/Cargo.toml`
-- Swift 或 FFI 变更至少运行完整构建：`./scripts/build-app.sh`。
-- 构建脚本、依赖、资源或跨层契约变更必须运行完整构建，并启动应用做相关路径的人工 smoke check。
+- 先运行最相关的快速验证，再执行 `./scripts/gitdeck-dev verify`，由唯一入口根据相对 `origin/main` 的实际 diff 扩大验证范围；不得把“命令能运行”当作功能已验证。
+- Rust diff 必须由 `verify` 执行 fmt check、Clippy `-D warnings` 和测试；Swift、FFI、构建脚本、依赖、资源或跨层契约 diff 必须由 `verify` 执行完整 release 构建和应用 smoke check。
+- 需要单独构建产物时使用 `./scripts/gitdeck-dev build release`；本地迭代和人工 UI 检查使用 `./scripts/gitdeck-dev demo`。构建默认限制为 4 个并发 job，多 worktree 构建由仓库级锁串行化。
 - Git 写操作使用 `mktemp -d` 创建一次性仓库，覆盖成功、失败、工作区非干净和恢复路径；验证后删除临时仓库。
 - UI 改动至少核对 loading、error、empty、禁用态、长文本、键盘操作、Tooltip、VoiceOver 标签以及中英文显示。
 - 可以运行和保留仓库已有测试。不得提交新增或修改的测试用例；为验证临时创建的测试和 fixture 必须在任务完成前删除。

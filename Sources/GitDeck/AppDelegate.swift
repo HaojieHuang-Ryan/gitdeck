@@ -3,6 +3,8 @@ import AppKit
 final class AppDelegate: NSObject, NSApplicationDelegate {
     private let localizer = Localizer()
     private var mainWindowController: MainWindowController?
+    private var pendingRepositoryPaths: [String] = []
+    private var receivedOpenRequest = false
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         let controller = MainWindowController(localizer: localizer)
@@ -15,14 +17,29 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         controller.showWindow(nil)
         NSApp.activate(ignoringOtherApps: true)
 
-        let repositoryPaths = Array(CommandLine.arguments.dropFirst())
+        let commandLinePaths = CommandLine.arguments.dropFirst().filter {
+            !$0.hasPrefix("-psn_")
+        }
+        let repositoryPaths = pendingRepositoryPaths + commandLinePaths
+        pendingRepositoryPaths.removeAll()
         if !repositoryPaths.isEmpty {
             controller.loadRepositories(paths: repositoryPaths)
         } else {
-            DispatchQueue.main.async {
+            DispatchQueue.main.async { [weak self, weak controller] in
+                guard let self, let controller, !self.receivedOpenRequest else { return }
                 controller.openRepository(nil)
             }
         }
+    }
+
+    func application(_ sender: NSApplication, openFiles filenames: [String]) {
+        receivedOpenRequest = true
+        if let mainWindowController {
+            mainWindowController.loadRepositories(paths: filenames)
+        } else {
+            pendingRepositoryPaths.append(contentsOf: filenames)
+        }
+        sender.reply(toOpenOrPrint: .success)
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
