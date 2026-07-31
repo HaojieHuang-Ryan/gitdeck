@@ -8,8 +8,12 @@
 "menu.quit" = "Quit GitDeck";
 
 "tabs.add.tooltip" = "Open another Git repository in a new tab. Example: add ~/Projects/api beside ~/Projects/web.";
-"tabs.repository.tooltip" = "{path}\nViewing {branch}. Click to switch repository tabs.";
-"tabs.close.tooltip" = "Close this repository tab. This does not change the working tree.";
+"tabs.close.accessibility" = "Close repository tab";
+
+"gitIdentity.button.tooltip" = "Edit the global or current repository Git name and email.";
+"gitIdentity.button.accessibility" = "Git identity settings";
+"gitIdentity.menu.global" = "Edit Global Git Identity…";
+"gitIdentity.menu.repository" = "Edit Repository Git Identity…";
 
 "toolbar.open" = "Open";
 "toolbar.refresh" = "Refresh";
@@ -46,12 +50,29 @@
 "inspector.title" = "Commit details";
 "inspector.selectCommit" = "Select a commit to inspect its metadata and changed-file summary.";
 "inspector.loading" = "Loading commit details…";
-"inspector.help" = "ⓘ Right-click a commit, branch, or worktree for contextual Git actions.";
+"inspector.help" = "ⓘ Right-click a commit, branch, tag, or worktree for contextual Git actions.";
+"inspector.section.information" = "Basic Information";
+"inspector.section.message" = "Commit Message";
+"inspector.section.changes" = "Changes";
+"inspector.metadata.author" = "Author";
+"inspector.metadata.email" = "Email";
+"inspector.metadata.authoredAt" = "Authored";
+"inspector.metadata.committer" = "Committer";
+"inspector.metadata.committerEmail" = "Committer email";
+"inspector.metadata.committedAt" = "Committed";
+"inspector.noMessage" = "No additional commit message.";
+"inspector.filesChanged" = "Files: {count}";
+"inspector.binary" = "Binary";
+"inspector.noFiles" = "No file changes.";
+"inspector.fileStatus.added" = "Added file";
+"inspector.fileStatus.modified" = "Modified file";
+"inspector.fileStatus.deleted" = "Deleted file";
+"inspector.fileStatus.renamed" = "Renamed file";
+"inspector.fileStatus.copied" = "Copied file";
 
 "status.ready" = "Ready";
 "status.loadingRepository" = "Loading repository…";
 "status.loadingBranch" = "Loading commits from {branch}…";
-"status.loadingCommit" = "Loading commit {oid}…";
 "status.runningCommand" = "Running {command}…";
 "status.repositoryLoaded" = "{branch} · {count} commits loaded · ahead {ahead}, behind {behind}";
 "status.branchPreview" = "{branch} · previewing {count} commits · working tree remains on {current}";
@@ -59,13 +80,18 @@
 "status.repositoryDirty" = "Working tree has changes";
 "status.emptyRepository" = "This repository has no commits yet.";
 "status.filteredCount" = "Showing {visible} of {total} loaded commits";
-"status.copiedHash" = "Copied {oid}";
 "status.operationComplete" = "Operation complete";
+"status.loadingGitIdentity" = "Loading Git identity…";
+"status.savingGitIdentity" = "Saving Git identity…";
+"status.globalGitIdentitySaved" = "Global Git identity saved.";
+"status.repositoryGitIdentitySaved" = "Repository Git identity saved.";
 
 "dialog.openRepository.title" = "Open Git Repository";
 "dialog.choose" = "Choose";
 "dialog.cancel" = "Cancel";
 "dialog.run" = "Run";
+"dialog.delete" = "Delete";
+"dialog.save" = "Save";
 "dialog.close" = "Close";
 "dialog.confirm.title" = "Confirm Git operation";
 "dialog.preview.example" = "Example";
@@ -80,8 +106,13 @@
 "dialog.upstream.value" = "Remote branch, for example origin/main";
 "dialog.track.title" = "Track remote branch";
 "dialog.track.localName" = "Local branch name";
-"dialog.squash.title" = "Squash latest two commits";
+"dialog.squash.title" = "Squash selected commits";
 "dialog.squash.message" = "Combined commit message";
+"dialog.deleteAgain.title" = "Confirm deletion again";
+"dialog.gitIdentity.global.title" = "Edit Global Git Identity";
+"dialog.gitIdentity.repository.title" = "Edit Repository Git Identity";
+"dialog.gitIdentity.name" = "Name (user.name)";
+"dialog.gitIdentity.email" = "Email (user.email)";
 "dialog.error.title" = "Git operation failed";
 "dialog.result.title" = "Git operation complete";
 "dialog.recovery" = "Recovery ref: {recovery}";
@@ -94,13 +125,18 @@
 "disabled.currentBranchRequired" = "Switch to this branch before pushing it.";
 "disabled.branchAlreadyCheckedOut" = "The current branch is already checked out in this worktree.";
 "disabled.remoteHead" = "The remote HEAD pointer cannot be tracked as a local branch.";
+"disabled.multipleCommitsRequired" = "Select at least two commits to squash.";
+"disabled.squashMustStartAtHead" = "The selected range must start at HEAD.";
+"disabled.contiguousCommitRangeRequired" = "Select a contiguous first-parent commit range.";
+"disabled.mergeCommitRangeUnsupported" = "The selected range cannot contain merge commits.";
+"disabled.currentWorktree" = "The current worktree cannot be deleted.";
+"disabled.lockedWorktree" = "Unlock this worktree before deleting it.";
+"disabled.prunableWorktree" = "This missing worktree must be pruned with Git before it can be removed here.";
+"disabled.dirtyWorktree" = "Commit, stash, or discard this worktree's changes before deleting it.";
 
 "warning.pushState" = "The local branch is ahead by {ahead} and behind by {behind}.";
 "warning.publishedRewrite" = "This rewrites history that may already be published. A later push may require force-with-lease.";
 
-"command.copyHash.title" = "Copy commit hash";
-"command.copyHash.description" = "Copy the selected commit's full object ID.";
-"command.copyHash.example" = "Paste the hash into an issue or terminal command.";
 "command.cherryPick.title" = "Cherry-pick";
 "command.cherryPick.description" = "Apply the selected commit's changes to the current branch.";
 "command.cherryPick.example" = "Bring one bug fix from release into main.";
@@ -116,9 +152,9 @@
 "command.removeLatestKeepChanges.title" = "Remove latest commit, keep changes…";
 "command.removeLatestKeepChanges.description" = "Move the current branch to the parent while keeping the removed commit's file changes unstaged.";
 "command.removeLatestKeepChanges.example" = "Undo an accidental commit and edit the files again.";
-"command.squashLatestTwo.title" = "Squash latest two commits…";
-"command.squashLatestTwo.description" = "Combine HEAD with its parent by amending the parent commit.";
-"command.squashLatestTwo.example" = "Combine “implement feature” and “fix typo” into one commit.";
+"command.squashSelected.title" = "Squash selected commits…";
+"command.squashSelected.description" = "Combine {count} contiguous commits from {last} through {first} into one commit.";
+"command.squashSelected.example" = "Select HEAD and its next three parents, then combine them into one focused commit.";
 "command.switchBranch.title" = "Switch to branch";
 "command.switchBranch.description" = "Check out the selected local branch in this worktree.";
 "command.switchBranch.example" = "Switch from main to feature/login.";
@@ -143,6 +179,15 @@
 "command.openWorktree.title" = "Open worktree in Finder";
 "command.openWorktree.description" = "Reveal the selected worktree directory in Finder.";
 "command.openWorktree.example" = "Open the hotfix worktree in a separate Finder window.";
+"command.deleteWorktree.title" = "Delete worktree…";
+"command.deleteWorktree.description" = "Remove the registered worktree at {path} and delete its directory.";
+"command.deleteWorktree.example" = "Remove a clean, finished hotfix worktree after its branch is merged.";
+"command.deleteTag.title" = "Delete tag…";
+"command.deleteTag.description" = "Delete the local tag {name} from this repository.";
+"command.deleteTag.example" = "Remove an incorrectly named local release tag.";
+"command.deleteRemoteBranch.title" = "Delete remote branch…";
+"command.deleteRemoteBranch.description" = "Delete {branch} from {remote}; the lease rejects unseen remote updates.";
+"command.deleteRemoteBranch.example" = "Delete a merged feature branch from origin.";
 
 "result.fetch" = "Remote refs updated.";
 "result.push" = "Current branch pushed to its upstream.";
@@ -156,7 +201,10 @@
 "result.setUpstream" = "{branch} now tracks {upstream}.";
 "result.trackRemoteBranch" = "Local branch {name} now tracks {upstream}.";
 "result.removeLatestKeepChanges" = "Latest commit removed; its changes remain in the working tree.";
-"result.squashLatestTwo" = "Latest two commits were combined.";
+"result.squashSelected" = "{count} selected commits were combined.";
+"result.deleteWorktree" = "Worktree at {path} was deleted.";
+"result.deleteTag" = "Local tag {name} was deleted.";
+"result.deleteRemoteBranch" = "Remote branch {remote}/{branch} was deleted.";
 
 "error.io" = "A file or process operation failed.";
 "error.invalidJson" = "The Swift and Rust layers exchanged invalid data.";
@@ -168,6 +216,7 @@
 "error.notRepository" = "The selected folder is not a Git worktree: {path}";
 "error.gitFailed" = "Git command failed: {command}";
 "error.invalidCommit" = "Commit {oid} does not exist.";
+"error.invalidCommitDetail" = "Git returned malformed details for commit {oid}.";
 "error.invalidRevision" = "Branch or revision {revision} does not exist.";
 "error.unsupportedCommand" = "This demo does not support command {command}.";
 "error.noUpstream" = "The current branch has no upstream. Set an upstream first.";
@@ -176,3 +225,18 @@
 "error.parentRequired" = "Commit {oid} has no parent.";
 "error.cleanWorktreeRequired" = "Commit or stash working-tree changes before rewriting history.";
 "error.invalidBranchName" = "“{name}” is not a valid Git branch name.";
+"error.multipleCommitsRequired" = "Select at least two commits to squash.";
+"error.squashMustStartAtHead" = "The selected commit range must start at HEAD.";
+"error.contiguousCommitRangeRequired" = "The selected commits are not a contiguous first-parent range.";
+"error.mergeCommitRangeUnsupported" = "A selected merge commit cannot be squashed by this operation.";
+"error.referenceNotFound" = "Git reference {name} no longer exists.";
+"error.worktreeNotFound" = "Worktree {path} is no longer registered.";
+"error.currentWorktree" = "The current worktree cannot be deleted.";
+"error.lockedWorktree" = "Worktree {path} is locked.";
+"error.prunableWorktree" = "Worktree {path} is missing and must be pruned with Git.";
+"error.dirtyWorktree" = "Worktree {path} contains changes and cannot be deleted.";
+"error.worktreeHeadMissing" = "Worktree {path} has no recoverable HEAD.";
+"error.invalidTagName" = "“{name}” is not a valid tag name.";
+"error.invalidRemoteBranch" = "“{name}” is not a valid remote branch.";
+"error.remoteNotFound" = "No configured remote matches {name}.";
+"error.remoteHead" = "The remote HEAD pointer cannot be deleted.";

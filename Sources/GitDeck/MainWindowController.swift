@@ -42,15 +42,21 @@ final class MainWindowController: NSWindowController {
     private let newBranchButton = NSButton()
     private let newWorktreeButton = NSButton()
     private let languageButton = NSButton()
+    private let gitIdentityButton = NSButton()
     private let searchField = NSSearchField()
-    private let repositoryLabel = NSTextField(labelWithString: "")
     private let statusLabel = NSTextField(labelWithString: "")
     private let progressIndicator = NSProgressIndicator()
     private let commitTable = ContextTableView()
     private let sidebarOutline = ContextOutlineView()
-    private let inspectorTitle = NSTextField(labelWithString: "")
+    private let inspectorTitle = NSTextField(wrappingLabelWithString: "")
+    private let inspectorSubtitle = NSTextField(labelWithString: "")
     private let inspectorHelp = NSTextField(wrappingLabelWithString: "")
-    private let inspectorTextView = NSTextView()
+    private let inspectorScrollView = NSScrollView()
+    private let inspectorDocumentView = FlippedView()
+    private let inspectorContentStack = NSStackView()
+    private weak var inspectorPane: NSView?
+    private var displayedCommitDetail: CommitDetail?
+    private var inspectorUsesCompactLayout = false
 
     private let summaryColumn = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("summary"))
     private let authorColumn = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("author"))
@@ -216,10 +222,6 @@ final class MainWindowController: NSWindowController {
         configureToolbarButton(newWorktreeButton, symbol: "square.split.2x1", action: #selector(newWorktree(_:)))
         configureToolbarButton(languageButton, symbol: "globe", action: #selector(toggleLanguage(_:)))
 
-        repositoryLabel.font = .systemFont(ofSize: 13, weight: .semibold)
-        repositoryLabel.lineBreakMode = .byTruncatingMiddle
-        repositoryLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-
         searchField.target = self
         searchField.action = #selector(searchChanged(_:))
         searchField.sendsSearchStringImmediately = true
@@ -232,12 +234,12 @@ final class MainWindowController: NSWindowController {
             pushButton,
             newBranchButton,
             newWorktreeButton,
-            repositoryLabel,
             searchField,
             languageButton
         ])
         stack.orientation = .horizontal
         stack.alignment = .centerY
+        stack.distribution = .equalSpacing
         stack.spacing = 8
         stack.edgeInsets = NSEdgeInsets(top: 10, left: 12, bottom: 8, right: 12)
         stack.translatesAutoresizingMaskIntoConstraints = false
@@ -280,7 +282,7 @@ final class MainWindowController: NSWindowController {
                 : NSColor.clear
 
             let selectButton = NSButton(
-                title: "\(session.info.name) · \(session.historyLabel)",
+                title: session.info.name,
                 target: self,
                 action: #selector(selectRepositoryTab(_:))
             )
@@ -288,13 +290,6 @@ final class MainWindowController: NSWindowController {
             selectButton.isBordered = false
             selectButton.font = .systemFont(ofSize: 11.5, weight: isActive ? .semibold : .regular)
             selectButton.lineBreakMode = .byTruncatingMiddle
-            selectButton.toolTip = localizer.text(
-                "tabs.repository.tooltip",
-                arguments: [
-                    "path": session.info.root,
-                    "branch": session.historyLabel
-                ]
-            )
             selectButton.isEnabled = !isBusy
 
             let closeButton = NSButton(
@@ -308,8 +303,7 @@ final class MainWindowController: NSWindowController {
             closeButton.identifier = NSUserInterfaceItemIdentifier(session.id.uuidString)
             closeButton.isBordered = false
             closeButton.imageScaling = .scaleProportionallyDown
-            closeButton.toolTip = localizer.text("tabs.close.tooltip")
-            closeButton.setAccessibilityLabel(localizer.text("tabs.close.tooltip"))
+            closeButton.setAccessibilityLabel(localizer.text("tabs.close.accessibility"))
             closeButton.isEnabled = !isBusy
 
             let content = NSStackView(views: [selectButton, closeButton])
@@ -369,6 +363,7 @@ final class MainWindowController: NSWindowController {
         splitView.isVertical = true
         splitView.dividerStyle = .thin
         splitView.autosaveName = "GitDeck.MainSplit"
+        splitView.delegate = self
 
         let sidebar = makeSidebar()
         let commits = makeCommitList()
@@ -379,8 +374,9 @@ final class MainWindowController: NSWindowController {
         splitView.addArrangedSubview(sidebar)
         splitView.addArrangedSubview(commits)
         splitView.addArrangedSubview(inspector)
-        splitView.setHoldingPriority(.defaultHigh, forSubviewAt: 0)
-        splitView.setHoldingPriority(.defaultHigh, forSubviewAt: 2)
+        let sidePaneHoldingPriority = NSLayoutConstraint.Priority(rawValue: 300)
+        splitView.setHoldingPriority(sidePaneHoldingPriority, forSubviewAt: 0)
+        splitView.setHoldingPriority(sidePaneHoldingPriority, forSubviewAt: 2)
         return splitView
     }
 
@@ -438,7 +434,7 @@ final class MainWindowController: NSWindowController {
         commitTable.delegate = self
         commitTable.rowHeight = 28
         commitTable.usesAlternatingRowBackgroundColors = true
-        commitTable.allowsMultipleSelection = false
+        commitTable.allowsMultipleSelection = true
         commitTable.columnAutoresizingStyle = .lastColumnOnlyAutoresizingStyle
 
         let scrollView = NSScrollView()
@@ -459,43 +455,463 @@ final class MainWindowController: NSWindowController {
 
     private func makeInspector() -> NSView {
         let container = NSView()
+        inspectorPane = container
 
-        inspectorTitle.font = .systemFont(ofSize: 15, weight: .semibold)
+        inspectorTitle.font = .systemFont(ofSize: 16, weight: .semibold)
+        inspectorTitle.maximumNumberOfLines = 2
         inspectorTitle.lineBreakMode = .byTruncatingTail
+        inspectorTitle.isSelectable = true
+        inspectorSubtitle.font = .monospacedSystemFont(ofSize: 10.5, weight: .regular)
+        inspectorSubtitle.textColor = .secondaryLabelColor
+        inspectorSubtitle.lineBreakMode = .byTruncatingMiddle
+        inspectorSubtitle.isSelectable = true
+        inspectorSubtitle.isHidden = true
         inspectorHelp.font = .systemFont(ofSize: 11)
         inspectorHelp.textColor = .secondaryLabelColor
         inspectorHelp.maximumNumberOfLines = 3
 
-        inspectorTextView.isEditable = false
-        inspectorTextView.isSelectable = true
-        inspectorTextView.drawsBackground = false
-        inspectorTextView.font = .monospacedSystemFont(ofSize: 11.5, weight: .regular)
-        inspectorTextView.textContainerInset = NSSize(width: 12, height: 12)
+        let headerStack = NSStackView(
+            views: [inspectorTitle, inspectorSubtitle, inspectorHelp]
+        )
+        headerStack.orientation = .vertical
+        headerStack.alignment = .leading
+        headerStack.spacing = 4
+        headerStack.setContentHuggingPriority(.required, for: .vertical)
+        headerStack.setContentCompressionResistancePriority(.required, for: .vertical)
+        headerStack.heightAnchor.constraint(equalToConstant: 72).isActive = true
+        [inspectorTitle, inspectorSubtitle, inspectorHelp].forEach {
+            $0.widthAnchor.constraint(equalTo: headerStack.widthAnchor).isActive = true
+        }
 
-        let scrollView = NSScrollView()
-        scrollView.documentView = inspectorTextView
-        scrollView.hasVerticalScroller = true
-        scrollView.drawsBackground = false
+        inspectorContentStack.orientation = .vertical
+        inspectorContentStack.alignment = .leading
+        inspectorContentStack.spacing = 14
+        inspectorContentStack.setContentHuggingPriority(.required, for: .vertical)
+        inspectorContentStack.setContentCompressionResistancePriority(.required, for: .vertical)
+        inspectorContentStack.translatesAutoresizingMaskIntoConstraints = false
+        inspectorDocumentView.translatesAutoresizingMaskIntoConstraints = false
+        inspectorDocumentView.addSubview(inspectorContentStack)
 
-        [inspectorTitle, inspectorHelp, scrollView].forEach {
+        inspectorScrollView.documentView = inspectorDocumentView
+        inspectorScrollView.hasVerticalScroller = true
+        inspectorScrollView.autohidesScrollers = true
+        inspectorScrollView.drawsBackground = false
+        inspectorScrollView.setContentHuggingPriority(.defaultLow, for: .vertical)
+        inspectorScrollView.setContentCompressionResistancePriority(.defaultLow, for: .vertical)
+
+        let separator = NSBox()
+        separator.boxType = .separator
+
+        [headerStack, separator, inspectorScrollView].forEach {
             $0.translatesAutoresizingMaskIntoConstraints = false
             container.addSubview($0)
         }
+        let contentBottomConstraint = inspectorContentStack.bottomAnchor.constraint(
+            equalTo: inspectorDocumentView.bottomAnchor,
+            constant: -14
+        )
+        contentBottomConstraint.priority = .defaultHigh
         NSLayoutConstraint.activate([
-            inspectorTitle.leadingAnchor.constraint(equalTo: container.leadingAnchor, constant: 14),
-            inspectorTitle.trailingAnchor.constraint(equalTo: container.trailingAnchor, constant: -14),
-            inspectorTitle.topAnchor.constraint(equalTo: container.topAnchor, constant: 14),
+            headerStack.leadingAnchor.constraint(equalTo: container.leadingAnchor, constant: 14),
+            headerStack.trailingAnchor.constraint(equalTo: container.trailingAnchor, constant: -14),
+            headerStack.topAnchor.constraint(equalTo: container.topAnchor, constant: 14),
 
-            inspectorHelp.leadingAnchor.constraint(equalTo: inspectorTitle.leadingAnchor),
-            inspectorHelp.trailingAnchor.constraint(equalTo: inspectorTitle.trailingAnchor),
-            inspectorHelp.topAnchor.constraint(equalTo: inspectorTitle.bottomAnchor, constant: 7),
+            separator.leadingAnchor.constraint(equalTo: container.leadingAnchor, constant: 14),
+            separator.trailingAnchor.constraint(equalTo: container.trailingAnchor, constant: -14),
+            separator.topAnchor.constraint(equalTo: headerStack.bottomAnchor, constant: 10),
 
-            scrollView.leadingAnchor.constraint(equalTo: container.leadingAnchor),
-            scrollView.trailingAnchor.constraint(equalTo: container.trailingAnchor),
-            scrollView.topAnchor.constraint(equalTo: inspectorHelp.bottomAnchor, constant: 8),
-            scrollView.bottomAnchor.constraint(equalTo: container.bottomAnchor)
+            inspectorScrollView.leadingAnchor.constraint(equalTo: container.leadingAnchor),
+            inspectorScrollView.trailingAnchor.constraint(equalTo: container.trailingAnchor),
+            inspectorScrollView.topAnchor.constraint(equalTo: separator.bottomAnchor, constant: 4),
+            inspectorScrollView.bottomAnchor.constraint(equalTo: container.bottomAnchor),
+
+            inspectorDocumentView.leadingAnchor.constraint(
+                equalTo: inspectorScrollView.contentView.leadingAnchor
+            ),
+            inspectorDocumentView.trailingAnchor.constraint(
+                equalTo: inspectorScrollView.contentView.trailingAnchor
+            ),
+            inspectorDocumentView.topAnchor.constraint(
+                equalTo: inspectorScrollView.contentView.topAnchor
+            ),
+            inspectorDocumentView.widthAnchor.constraint(
+                equalTo: inspectorScrollView.contentView.widthAnchor
+            ),
+            inspectorDocumentView.heightAnchor.constraint(
+                greaterThanOrEqualTo: inspectorScrollView.contentView.heightAnchor
+            ),
+
+            inspectorContentStack.leadingAnchor.constraint(
+                equalTo: inspectorDocumentView.leadingAnchor,
+                constant: 14
+            ),
+            inspectorContentStack.trailingAnchor.constraint(
+                equalTo: inspectorDocumentView.trailingAnchor,
+                constant: -14
+            ),
+            inspectorContentStack.topAnchor.constraint(
+                equalTo: inspectorDocumentView.topAnchor,
+                constant: 12
+            ),
+            inspectorContentStack.bottomAnchor.constraint(
+                lessThanOrEqualTo: inspectorDocumentView.bottomAnchor,
+                constant: -14
+            ),
+            contentBottomConstraint
         ])
         return container
+    }
+
+    private func replaceInspectorContent(with views: [NSView]) {
+        for view in inspectorContentStack.arrangedSubviews {
+            inspectorContentStack.removeArrangedSubview(view)
+            view.removeFromSuperview()
+        }
+        for (index, view) in views.enumerated() {
+            if index > 0 {
+                let separator = NSBox()
+                separator.boxType = .separator
+                inspectorContentStack.addArrangedSubview(separator)
+                separator.widthAnchor.constraint(
+                    equalTo: inspectorContentStack.widthAnchor
+                ).isActive = true
+            }
+            inspectorContentStack.addArrangedSubview(view)
+            view.widthAnchor.constraint(
+                equalTo: inspectorContentStack.widthAnchor
+            ).isActive = true
+        }
+        inspectorDocumentView.layoutSubtreeIfNeeded()
+        inspectorScrollView.contentView.scroll(to: .zero)
+        inspectorScrollView.reflectScrolledClipView(inspectorScrollView.contentView)
+    }
+
+    private func setInspectorHeader(title: String, subtitle: String? = nil, showsHelp: Bool) {
+        inspectorTitle.stringValue = title
+        inspectorSubtitle.stringValue = subtitle ?? ""
+        inspectorSubtitle.isHidden = subtitle?.isEmpty != false
+        inspectorHelp.isHidden = !showsHelp
+    }
+
+    private func makeInspectorText(
+        _ text: String,
+        color: NSColor = .labelColor,
+        monospaced: Bool = false
+    ) -> NSTextField {
+        let field = NSTextField(wrappingLabelWithString: text)
+        field.font = monospaced
+            ? .monospacedSystemFont(ofSize: 11, weight: .regular)
+            : .systemFont(ofSize: 12)
+        field.textColor = color
+        field.isSelectable = true
+        return field
+    }
+
+    private func showInspectorEmptyState() {
+        displayedCommitDetail = nil
+        setInspectorHeader(
+            title: localizer.text("inspector.title"),
+            showsHelp: true
+        )
+        replaceInspectorContent(with: [
+            makeInspectorText(
+                localizer.text("inspector.selectCommit"),
+                color: .secondaryLabelColor
+            )
+        ])
+    }
+
+    private func showInspectorLoading(commit: CommitSummary) {
+        displayedCommitDetail = nil
+        let subtitle = [commit.shortOid, commit.decorations]
+            .filter { !$0.isEmpty }
+            .joined(separator: " · ")
+        setInspectorHeader(
+            title: commit.summary,
+            subtitle: subtitle,
+            showsHelp: false
+        )
+        let spinner = NSProgressIndicator()
+        spinner.style = .spinning
+        spinner.controlSize = .small
+        spinner.startAnimation(nil)
+        let label = makeInspectorText(
+            localizer.text("inspector.loading"),
+            color: .secondaryLabelColor
+        )
+        let stack = NSStackView(views: [spinner, label])
+        stack.orientation = .horizontal
+        stack.alignment = .centerY
+        stack.spacing = 8
+        replaceInspectorContent(with: [stack])
+    }
+
+    private func showInspectorText(title: String, text: String, monospaced: Bool = false) {
+        displayedCommitDetail = nil
+        setInspectorHeader(title: title, showsHelp: false)
+        replaceInspectorContent(with: [makeInspectorText(text, monospaced: monospaced)])
+    }
+
+    private func makeInspectorSection(titleKey: String, views: [NSView]) -> NSView {
+        let title = NSTextField(labelWithString: localizer.text(titleKey))
+        title.font = .systemFont(ofSize: 12, weight: .semibold)
+        title.textColor = .secondaryLabelColor
+        let content = NSStackView(views: views)
+        content.orientation = .vertical
+        content.alignment = .leading
+        content.spacing = 7
+        views.forEach {
+            $0.widthAnchor.constraint(equalTo: content.widthAnchor).isActive = true
+        }
+        let section = NSStackView(views: [title, content])
+        section.orientation = .vertical
+        section.alignment = .leading
+        section.spacing = 8
+        content.widthAnchor.constraint(equalTo: section.widthAnchor).isActive = true
+
+        let background = NSBox()
+        background.boxType = .custom
+        background.borderWidth = 1
+        background.cornerRadius = 6
+        background.borderColor = .separatorColor
+        background.fillColor = .controlBackgroundColor
+        section.translatesAutoresizingMaskIntoConstraints = false
+        background.addSubview(section)
+        NSLayoutConstraint.activate([
+            section.leadingAnchor.constraint(equalTo: background.leadingAnchor, constant: 10),
+            section.trailingAnchor.constraint(equalTo: background.trailingAnchor, constant: -10),
+            section.topAnchor.constraint(equalTo: background.topAnchor, constant: 10),
+            section.bottomAnchor.constraint(equalTo: background.bottomAnchor, constant: -10)
+        ])
+        return background
+    }
+
+    private func makeMetadataRow(
+        labelKey: String,
+        value: String,
+        toolTip: String? = nil,
+        compact: Bool
+    ) -> NSView {
+        let label = NSTextField(labelWithString: localizer.text(labelKey))
+        label.font = .systemFont(ofSize: 11, weight: .medium)
+        label.textColor = .secondaryLabelColor
+        let valueField = makeInspectorText(value)
+        valueField.toolTip = toolTip
+        valueField.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        let row = NSStackView(views: [label, valueField])
+        row.setContentHuggingPriority(.required, for: .vertical)
+        row.setContentCompressionResistancePriority(.required, for: .vertical)
+        if compact {
+            row.orientation = .vertical
+            row.alignment = .leading
+            row.spacing = 2
+            valueField.trailingAnchor.constraint(
+                lessThanOrEqualTo: row.trailingAnchor
+            ).isActive = true
+        } else {
+            row.orientation = .horizontal
+            row.alignment = .firstBaseline
+            row.spacing = 10
+            label.widthAnchor.constraint(equalToConstant: 76).isActive = true
+        }
+        return row
+    }
+
+    private func makeInformationSection(detail: CommitDetail, compact: Bool) -> NSView {
+        let identityDiffers = detail.authorName != detail.committerName
+            || detail.authorEmail != detail.committerEmail
+        let dateDiffers = detail.authorDate != detail.committerDate
+        var rows = [
+            makeMetadataRow(
+                labelKey: "inspector.metadata.author",
+                value: detail.authorName,
+                compact: compact
+            ),
+            makeMetadataRow(
+                labelKey: "inspector.metadata.email",
+                value: detail.authorEmail,
+                compact: compact
+            )
+        ]
+        if identityDiffers || dateDiffers {
+            rows.append(
+                makeMetadataRow(
+                    labelKey: "inspector.metadata.authoredAt",
+                    value: formattedDate(detail.authorDate),
+                    toolTip: detail.authorDate,
+                    compact: compact
+                )
+            )
+        }
+        if identityDiffers {
+            rows.append(
+                makeMetadataRow(
+                    labelKey: "inspector.metadata.committer",
+                    value: detail.committerName,
+                    compact: compact
+                )
+            )
+            rows.append(
+                makeMetadataRow(
+                    labelKey: "inspector.metadata.committerEmail",
+                    value: detail.committerEmail,
+                    compact: compact
+                )
+            )
+        }
+        rows.append(
+            makeMetadataRow(
+                labelKey: "inspector.metadata.committedAt",
+                value: formattedDate(detail.committerDate),
+                toolTip: detail.committerDate,
+                compact: compact
+            )
+        )
+        return makeInspectorSection(
+            titleKey: "inspector.section.information",
+            views: rows
+        )
+    }
+
+    private func makeMessageSection(detail: CommitDetail) -> NSView {
+        let body = detail.body.isEmpty
+            ? localizer.text("inspector.noMessage")
+            : detail.body
+        return makeInspectorSection(
+            titleKey: "inspector.section.message",
+            views: [
+                makeInspectorText(
+                    body,
+                    color: detail.body.isEmpty ? .secondaryLabelColor : .labelColor
+                )
+            ]
+        )
+    }
+
+    private func makeChangeSummary(detail: CommitDetail) -> NSView {
+        let files = NSTextField(
+            labelWithString: localizer.text(
+                "inspector.filesChanged",
+                arguments: ["count": String(detail.files.count)]
+            )
+        )
+        files.font = .systemFont(ofSize: 11.5, weight: .medium)
+        files.textColor = .secondaryLabelColor
+        let additions = NSTextField(labelWithString: "+\(detail.additions)")
+        additions.font = .monospacedSystemFont(ofSize: 11.5, weight: .semibold)
+        additions.textColor = .systemGreen
+        let deletions = NSTextField(labelWithString: "−\(detail.deletions)")
+        deletions.font = .monospacedSystemFont(ofSize: 11.5, weight: .semibold)
+        deletions.textColor = .systemRed
+        let stack = NSStackView(views: [files, additions, deletions])
+        stack.orientation = .horizontal
+        stack.alignment = .firstBaseline
+        stack.spacing = 12
+        return stack
+    }
+
+    private func fileStatusPresentation(_ status: String) -> (String, String, NSColor) {
+        switch status.first {
+        case "A": return ("A", "inspector.fileStatus.added", .systemGreen)
+        case "D": return ("D", "inspector.fileStatus.deleted", .systemRed)
+        case "R": return ("R", "inspector.fileStatus.renamed", .systemPurple)
+        case "C": return ("C", "inspector.fileStatus.copied", .systemPurple)
+        default: return ("M", "inspector.fileStatus.modified", .systemOrange)
+        }
+    }
+
+    private func makeFileRow(file: CommitFileChange) -> NSView {
+        let presentation = fileStatusPresentation(file.status)
+        let status = NSTextField(labelWithString: presentation.0)
+        status.font = .monospacedSystemFont(ofSize: 11, weight: .bold)
+        status.textColor = presentation.2
+        status.alignment = .center
+        status.setAccessibilityLabel(localizer.text(presentation.1))
+        status.widthAnchor.constraint(equalToConstant: 20).isActive = true
+
+        let displayPath = file.previousPath.map { "\($0) → \(file.path)" } ?? file.path
+        let path = NSTextField(labelWithString: displayPath)
+        path.font = .monospacedSystemFont(ofSize: 11, weight: .regular)
+        path.lineBreakMode = .byTruncatingMiddle
+        path.toolTip = displayPath
+        path.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+
+        let stats = NSTextField(labelWithString: "")
+        stats.font = .monospacedSystemFont(ofSize: 10.5, weight: .medium)
+        if let added = file.additions, let deleted = file.deletions {
+            let value = NSMutableAttributedString(
+                string: "+\(added)",
+                attributes: [.foregroundColor: NSColor.systemGreen]
+            )
+            value.append(NSAttributedString(string: "  "))
+            value.append(
+                NSAttributedString(
+                    string: "−\(deleted)",
+                    attributes: [.foregroundColor: NSColor.systemRed]
+                )
+            )
+            stats.attributedStringValue = value
+        } else {
+            stats.stringValue = localizer.text("inspector.binary")
+            stats.textColor = .secondaryLabelColor
+        }
+        stats.setContentHuggingPriority(.required, for: .horizontal)
+        let row = NSStackView(views: [status, path, stats])
+        row.orientation = .horizontal
+        row.alignment = .centerY
+        row.spacing = 7
+        row.heightAnchor.constraint(greaterThanOrEqualToConstant: 26).isActive = true
+        return row
+    }
+
+    private func makeFilesList(detail: CommitDetail) -> NSView {
+        guard !detail.files.isEmpty else {
+            return makeInspectorText(
+                localizer.text("inspector.noFiles"),
+                color: .secondaryLabelColor
+            )
+        }
+        let stack = NSStackView()
+        stack.orientation = .vertical
+        stack.alignment = .leading
+        stack.spacing = 5
+        for (index, file) in detail.files.enumerated() {
+            if index > 0 {
+                let separator = NSBox()
+                separator.boxType = .separator
+                stack.addArrangedSubview(separator)
+                separator.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
+            }
+            let row = makeFileRow(file: file)
+            stack.addArrangedSubview(row)
+            row.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
+        }
+        return stack
+    }
+
+    private func makeChangesSection(detail: CommitDetail) -> NSView {
+        makeInspectorSection(
+            titleKey: "inspector.section.changes",
+            views: [makeChangeSummary(detail: detail), makeFilesList(detail: detail)]
+        )
+    }
+
+    private func renderInspectorDetail(_ detail: CommitDetail) {
+        displayedCommitDetail = detail
+        inspectorUsesCompactLayout = (inspectorPane?.bounds.width ?? 0) < 380
+        let subtitle = [detail.shortOid, detail.decorations]
+            .filter { !$0.isEmpty }
+            .joined(separator: " · ")
+        setInspectorHeader(
+            title: detail.subject,
+            subtitle: subtitle,
+            showsHelp: false
+        )
+        replaceInspectorContent(with: [
+            makeInformationSection(detail: detail, compact: inspectorUsesCompactLayout),
+            makeMessageSection(detail: detail),
+            makeChangesSection(detail: detail)
+        ])
     }
 
     private func makeBottomBar() -> NSView {
@@ -503,6 +919,20 @@ final class MainWindowController: NSWindowController {
         visual.material = .headerView
         visual.blendingMode = .withinWindow
         visual.state = .active
+
+        gitIdentityButton.target = self
+        gitIdentityButton.action = #selector(showGitIdentityMenu(_:))
+        gitIdentityButton.bezelStyle = .inline
+        gitIdentityButton.controlSize = .small
+        gitIdentityButton.imagePosition = .imageOnly
+        gitIdentityButton.imageScaling = .scaleProportionallyDown
+        gitIdentityButton.image = NSImage(
+            systemSymbolName: "person.crop.circle",
+            accessibilityDescription: nil
+        )
+        gitIdentityButton.setContentHuggingPriority(.required, for: .horizontal)
+        gitIdentityButton.widthAnchor.constraint(equalToConstant: 24).isActive = true
+        gitIdentityButton.heightAnchor.constraint(equalToConstant: 22).isActive = true
 
         progressIndicator.style = .spinning
         progressIndicator.controlSize = .small
@@ -512,7 +942,7 @@ final class MainWindowController: NSWindowController {
         statusLabel.textColor = .secondaryLabelColor
         statusLabel.lineBreakMode = .byTruncatingMiddle
 
-        let stack = NSStackView(views: [progressIndicator, statusLabel])
+        let stack = NSStackView(views: [gitIdentityButton, progressIndicator, statusLabel])
         stack.orientation = .horizontal
         stack.alignment = .centerY
         stack.spacing = 7
@@ -537,6 +967,8 @@ final class MainWindowController: NSWindowController {
         setButton(newBranchButton, titleKey: "toolbar.newBranch", tooltipKey: "toolbar.newBranch.tooltip")
         setButton(newWorktreeButton, titleKey: "toolbar.newWorktree", tooltipKey: "toolbar.newWorktree.tooltip")
         setButton(languageButton, titleKey: "toolbar.language", tooltipKey: "toolbar.language.tooltip")
+        gitIdentityButton.toolTip = localizer.text("gitIdentity.button.tooltip")
+        gitIdentityButton.setAccessibilityLabel(localizer.text("gitIdentity.button.accessibility"))
         addRepositoryTabButton.toolTip = localizer.text("tabs.add.tooltip")
         addRepositoryTabButton.setAccessibilityLabel(localizer.text("tabs.add.tooltip"))
         searchField.placeholderString = localizer.text("toolbar.search.placeholder")
@@ -554,9 +986,10 @@ final class MainWindowController: NSWindowController {
         displayDateFormatter.dateStyle = .short
         displayDateFormatter.timeStyle = .short
 
-        if selectedOid == nil {
-            inspectorTitle.stringValue = localizer.text("inspector.title")
-            inspectorTextView.string = localizer.text("inspector.selectCommit")
+        if let detail = displayedCommitDetail {
+            renderInspectorDetail(detail)
+        } else if selectedOid == nil {
+            showInspectorEmptyState()
         }
         if snapshot == nil {
             statusLabel.stringValue = localizer.text("status.ready")
@@ -672,11 +1105,9 @@ final class MainWindowController: NSWindowController {
             visibleCommits = []
             sidebarRoots = []
             searchField.stringValue = ""
-            repositoryLabel.stringValue = ""
             commitTable.reloadData()
             sidebarOutline.reloadData()
-            inspectorTitle.stringValue = localizer.text("inspector.title")
-            inspectorTextView.string = localizer.text("inspector.selectCommit")
+            showInspectorEmptyState()
             statusLabel.stringValue = localizer.text("status.ready")
             updateControlState()
             return
@@ -685,12 +1116,6 @@ final class MainWindowController: NSWindowController {
         searchField.stringValue = session.filterQuery
         applyFilter(session.filterQuery)
         rebuildSidebar()
-        repositoryLabel.stringValue = [
-            session.info.name,
-            session.historyLabel
-        ]
-        .compactMap { $0 }
-        .joined(separator: "  ·  ")
         updateRepositoryStatus()
         if !session.filterQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             updateFilteredStatus()
@@ -706,8 +1131,7 @@ final class MainWindowController: NSWindowController {
             loadSelectedCommit()
         } else {
             session.selectedOid = nil
-            inspectorTitle.stringValue = localizer.text("inspector.title")
-            inspectorTextView.string = localizer.text("inspector.selectCommit")
+            showInspectorEmptyState()
         }
     }
 
@@ -768,6 +1192,7 @@ final class MainWindowController: NSWindowController {
         newBranchButton.isEnabled = hasRepository && !isBusy
         newWorktreeButton.isEnabled = hasRepository && !isBusy
         languageButton.isEnabled = !isBusy
+        gitIdentityButton.isEnabled = !isBusy
         searchField.isEnabled = hasRepository && !isBusy
         rebuildRepositoryTabs()
     }
@@ -809,6 +1234,122 @@ final class MainWindowController: NSWindowController {
         localizer.toggleLanguage()
         applyLocalization()
         onLanguageChanged?()
+    }
+
+    @objc private func showGitIdentityMenu(_ sender: NSButton) {
+        let menu = NSMenu()
+        let globalItem = NSMenuItem(
+            title: localizer.text("gitIdentity.menu.global"),
+            action: #selector(editGlobalGitIdentity(_:)),
+            keyEquivalent: ""
+        )
+        globalItem.target = self
+        menu.addItem(globalItem)
+
+        let repositoryItem = NSMenuItem(
+            title: localizer.text("gitIdentity.menu.repository"),
+            action: #selector(editRepositoryGitIdentity(_:)),
+            keyEquivalent: ""
+        )
+        repositoryItem.target = self
+        repositoryItem.isEnabled = repositoryInfo != nil
+        menu.addItem(repositoryItem)
+
+        menu.popUp(
+            positioning: nil,
+            at: NSPoint(x: 0, y: sender.bounds.maxY + 4),
+            in: sender
+        )
+    }
+
+    @objc private func editGlobalGitIdentity(_ sender: Any?) {
+        editGitIdentity(scope: .global)
+    }
+
+    @objc private func editRepositoryGitIdentity(_ sender: Any?) {
+        editGitIdentity(scope: .repository)
+    }
+
+    private func editGitIdentity(scope: GitIdentityScope) {
+        let path = scope == .repository ? repositoryInfo?.root : nil
+        guard scope == .global || path != nil else { return }
+
+        setBusy(true, statusKey: "status.loadingGitIdentity")
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            guard let self else { return }
+            do {
+                let identity = try self.core.gitIdentity(scope: scope, path: path)
+                DispatchQueue.main.async {
+                    self.setBusy(false)
+                    self.restoreStatus()
+                    let titleKey = scope == .global
+                        ? "dialog.gitIdentity.global.title"
+                        : "dialog.gitIdentity.repository.title"
+                    guard let (name, email) = Prompt.pair(
+                        localizer: self.localizer,
+                        titleKey: titleKey,
+                        firstLabelKey: "dialog.gitIdentity.name",
+                        firstDefault: identity.name ?? "",
+                        secondLabelKey: "dialog.gitIdentity.email",
+                        secondDefault: identity.email ?? "",
+                        confirmKey: "dialog.save"
+                    ) else { return }
+                    self.saveGitIdentity(scope: scope, path: path, name: name, email: email)
+                }
+            } catch {
+                DispatchQueue.main.async {
+                    self.setBusy(false)
+                    self.restoreStatus()
+                    self.present(error: error)
+                }
+            }
+        }
+    }
+
+    private func saveGitIdentity(
+        scope: GitIdentityScope,
+        path: String?,
+        name: String,
+        email: String
+    ) {
+        setBusy(true, statusKey: "status.savingGitIdentity")
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            guard let self else { return }
+            do {
+                _ = try self.core.setGitIdentity(
+                    scope: scope,
+                    path: path,
+                    name: name,
+                    email: email
+                )
+                DispatchQueue.main.async {
+                    self.setBusy(false)
+                    self.statusLabel.stringValue = self.localizer.text(
+                        scope == .global
+                            ? "status.globalGitIdentitySaved"
+                            : "status.repositoryGitIdentitySaved"
+                    )
+                }
+            } catch {
+                DispatchQueue.main.async {
+                    self.setBusy(false)
+                    self.restoreStatus()
+                    self.present(error: error)
+                }
+            }
+        }
+    }
+
+    private func restoreStatus() {
+        guard let session = activeSession else {
+            statusLabel.stringValue = localizer.text("status.ready")
+            return
+        }
+        if session.filterQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            updateRepositoryStatus()
+        } else {
+            updateFilteredStatus()
+        }
     }
 
     @objc private func fetch(_ sender: Any?) {
@@ -873,11 +1414,7 @@ final class MainWindowController: NSWindowController {
         let root = session.info.root
         let commit = visibleCommits[row]
         selectedOid = commit.oid
-        inspectorTitle.stringValue = commit.summary
-        inspectorTextView.string = localizer.text(
-            "status.loadingCommit",
-            arguments: ["oid": commit.shortOid]
-        )
+        showInspectorLoading(commit: commit)
 
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             guard let self else { return }
@@ -888,7 +1425,7 @@ final class MainWindowController: NSWindowController {
                           self.selectedOid == detail.oid else {
                         return
                     }
-                    self.inspectorTextView.string = detail.text
+                    self.renderInspectorDetail(detail)
                 }
             } catch {
                 DispatchQueue.main.async {
@@ -896,7 +1433,10 @@ final class MainWindowController: NSWindowController {
                           self.selectedOid == commit.oid else {
                         return
                     }
-                    self.inspectorTextView.string = self.errorText(error)
+                    self.showInspectorText(
+                        title: commit.summary,
+                        text: self.errorText(error)
+                    )
                 }
             }
         }
@@ -995,15 +1535,22 @@ final class MainWindowController: NSWindowController {
         guard row >= 0, row < visibleCommits.count, let root = repositoryInfo?.root else {
             return nil
         }
-        let commit = visibleCommits[row]
-        let context = CommandContext(kind: "commit", oid: commit.oid)
+        let oids = commitTable.selectedRowIndexes.compactMap { selectedRow in
+            visibleCommits.indices.contains(selectedRow) ? visibleCommits[selectedRow].oid : nil
+        }
+        guard !oids.isEmpty else { return nil }
+        let context = CommandContext(
+            kind: "commit",
+            oid: oids.count == 1 ? oids[0] : nil,
+            oids: oids
+        )
         do {
             let commands = try core.availableCommands(path: root, context: context)
             return makeMenu(commands: commands) { descriptor in
                 MenuCommandPayload(
                     descriptor: descriptor,
                     context: context,
-                    oid: commit.oid
+                    oids: oids
                 )
             }
         } catch {
@@ -1021,13 +1568,13 @@ final class MainWindowController: NSWindowController {
         let context: CommandContext
         if let reference = node.reference {
             context = CommandContext(
-                kind: "branch",
-                refName: reference.name,
+                kind: reference.kind == "tag" ? "tag" : "branch",
+                refName: reference.fullName,
                 referenceKind: reference.kind,
                 isCurrent: reference.isCurrent
             )
-        } else if node.worktree != nil {
-            context = CommandContext(kind: "worktree")
+        } else if let worktree = node.worktree {
+            context = CommandContext(kind: "worktree", path: worktree.path)
         } else {
             return nil
         }
@@ -1090,7 +1637,6 @@ final class MainWindowController: NSWindowController {
             symbol = "exclamationmark.triangle.fill"
         } else {
             switch id {
-            case "copyHash": symbol = "doc.on.doc"
             case "cherryPick": symbol = "arrow.turn.down.right"
             case "revert": symbol = "arrow.uturn.backward.circle"
             case "createBranch", "trackRemoteBranch": symbol = "point.3.connected.trianglepath.dotted"
@@ -1110,16 +1656,6 @@ final class MainWindowController: NSWindowController {
         guard let payload = sender.representedObject as? MenuCommandPayload else { return }
         let id = payload.descriptor.id
 
-        if id == "copyHash", let oid = payload.oid {
-            NSPasteboard.general.clearContents()
-            NSPasteboard.general.setString(oid, forType: .string)
-            statusLabel.stringValue = localizer.text(
-                "status.copiedHash",
-                arguments: ["oid": String(oid.prefix(8))]
-            )
-            return
-        }
-
         if id == "openWorktree", let path = payload.worktree?.path {
             NSWorkspace.shared.open(URL(fileURLWithPath: path))
             return
@@ -1137,16 +1673,17 @@ final class MainWindowController: NSWindowController {
         switch id {
         case "cherryPick", "revert", "removeLatestKeepChanges":
             request.oid = payload.oid
-        case "squashLatestTwo":
-            guard let oid = payload.oid,
-                  let commit = allCommits.first(where: { $0.oid == oid }),
+        case "squashSelected":
+            guard payload.oids.count > 1,
+                  let oldestOid = payload.oids.last,
+                  let commit = allCommits.first(where: { $0.oid == oldestOid }),
                   let message = Prompt.single(
                     localizer: localizer,
                     titleKey: "dialog.squash.title",
                     labelKey: "dialog.squash.message",
                     defaultValue: commit.summary
                   ) else { return nil }
-            request.oid = oid
+            request.oids = payload.oids
             request.message = message
         case "createBranch":
             guard let name = Prompt.single(
@@ -1209,6 +1746,10 @@ final class MainWindowController: NSWindowController {
             if let refName = payload.reference?.name {
                 request.remote = refName.split(separator: "/", maxSplits: 1).first.map(String.init)
             }
+        case "deleteWorktree":
+            request.path = payload.worktree?.path
+        case "deleteTag", "deleteRemoteBranch":
+            request.name = payload.reference?.fullName
         case "push", "forcePushWithLease":
             break
         default:
@@ -1231,7 +1772,11 @@ final class MainWindowController: NSWindowController {
                 let preview = try self.core.preview(path: root, request: request)
                 DispatchQueue.main.async {
                     self.setBusy(false)
-                    if preview.requiresConfirmation && !self.confirm(preview: preview) {
+                    if preview.confirmationCount > 0 && !self.confirm(preview: preview) {
+                        self.updateRepositoryStatus()
+                        return
+                    }
+                    if preview.confirmationCount > 1 && !self.confirmDeletionAgain(preview: preview) {
                         self.updateRepositoryStatus()
                         return
                     }
@@ -1274,6 +1819,19 @@ final class MainWindowController: NSWindowController {
         return alert.runModal() == .alertFirstButtonReturn
     }
 
+    private func confirmDeletionAgain(preview: CommandPreview) -> Bool {
+        let alert = NSAlert()
+        alert.alertStyle = .critical
+        alert.messageText = localizer.text("dialog.deleteAgain.title")
+        alert.informativeText = localizer.text(
+            preview.descriptionKey,
+            arguments: preview.arguments
+        )
+        alert.addButton(withTitle: localizer.text("dialog.delete"))
+        alert.addButton(withTitle: localizer.text("dialog.cancel"))
+        return alert.runModal() == .alertFirstButtonReturn
+    }
+
     private func execute(request: CommandRequest, preview: CommandPreview) {
         guard let root = repositoryInfo?.root else { return }
         setBusy(
@@ -1306,7 +1864,6 @@ final class MainWindowController: NSWindowController {
     private func show(result: OperationResult) {
         let summary = localizer.text(result.summaryKey, arguments: result.arguments)
         statusLabel.stringValue = summary
-        inspectorTitle.stringValue = localizer.text("dialog.result.title")
         var details = [summary]
         if !result.details.isEmpty {
             details.append("")
@@ -1318,7 +1875,11 @@ final class MainWindowController: NSWindowController {
                 localizer.text("dialog.recovery", arguments: ["recovery": recoveryRef])
             )
         }
-        inspectorTextView.string = details.joined(separator: "\n")
+        showInspectorText(
+            title: localizer.text("dialog.result.title"),
+            text: details.joined(separator: "\n"),
+            monospaced: true
+        )
     }
 
     private func present(error: Error) {
@@ -1391,6 +1952,55 @@ final class MainWindowController: NSWindowController {
         } else if let worktree = node.worktree {
             NSWorkspace.shared.open(URL(fileURLWithPath: worktree.path))
         }
+    }
+}
+
+extension MainWindowController: NSSplitViewDelegate {
+    func splitView(
+        _ splitView: NSSplitView,
+        effectiveRect proposedEffectiveRect: NSRect,
+        forDrawnRect drawnRect: NSRect,
+        ofDividerAt dividerIndex: Int
+    ) -> NSRect {
+        guard splitView.isVertical else { return proposedEffectiveRect }
+        return proposedEffectiveRect
+            .insetBy(dx: -4, dy: 0)
+            .intersection(splitView.bounds)
+    }
+
+    func splitView(
+        _ splitView: NSSplitView,
+        constrainSplitPosition proposedPosition: CGFloat,
+        ofSubviewAt dividerIndex: Int
+    ) -> CGFloat {
+        guard splitView.arrangedSubviews.count == 3 else { return proposedPosition }
+
+        let centerPane = splitView.arrangedSubviews[1]
+        switch dividerIndex {
+        case 0:
+            return min(
+                max(proposedPosition, 180),
+                centerPane.frame.maxX - splitView.dividerThickness - 400
+            )
+        case 1:
+            return min(
+                max(proposedPosition, centerPane.frame.minX + 400),
+                splitView.bounds.maxX - splitView.dividerThickness - 300
+            )
+        default:
+            return proposedPosition
+        }
+    }
+
+    func splitViewDidResizeSubviews(_ notification: Notification) {
+        guard let splitView = notification.object as? NSSplitView,
+              splitView.arrangedSubviews.count == 3,
+              let detail = displayedCommitDetail else {
+            return
+        }
+        let usesCompactLayout = splitView.arrangedSubviews[2].bounds.width < 380
+        guard usesCompactLayout != inspectorUsesCompactLayout else { return }
+        renderInspectorDetail(detail)
     }
 }
 

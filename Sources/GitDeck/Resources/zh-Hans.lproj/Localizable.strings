@@ -8,8 +8,12 @@
 "menu.quit" = "退出 GitDeck";
 
 "tabs.add.tooltip" = "在当前窗口的新标签中打开另一个 Git 代码仓。例如：在 ~/Projects/web 旁加入 ~/Projects/api。";
-"tabs.repository.tooltip" = "{path}\n正在查看 {branch}；点击切换代码仓标签。";
-"tabs.close.tooltip" = "关闭这个代码仓标签，不会修改或关闭工作区。";
+"tabs.close.accessibility" = "关闭代码仓标签";
+
+"gitIdentity.button.tooltip" = "修改全局或当前项目的 Git 姓名和邮箱。";
+"gitIdentity.button.accessibility" = "Git 身份设置";
+"gitIdentity.menu.global" = "修改全局 Git 信息…";
+"gitIdentity.menu.repository" = "修改项目 Git 信息…";
 
 "toolbar.open" = "打开";
 "toolbar.refresh" = "刷新";
@@ -46,12 +50,29 @@
 "inspector.title" = "提交详情";
 "inspector.selectCommit" = "选择一条提交，查看元数据和变更文件摘要。";
 "inspector.loading" = "正在加载提交详情…";
-"inspector.help" = "ⓘ 右键提交、分支或 Worktree，可以直接使用对应的 Git 操作。";
+"inspector.help" = "ⓘ 右键提交、分支、标签或 Worktree，可以直接使用对应的 Git 操作。";
+"inspector.section.information" = "基本信息";
+"inspector.section.message" = "提交说明";
+"inspector.section.changes" = "变更概览";
+"inspector.metadata.author" = "作者";
+"inspector.metadata.email" = "邮箱";
+"inspector.metadata.authoredAt" = "作者时间";
+"inspector.metadata.committer" = "提交者";
+"inspector.metadata.committerEmail" = "提交者邮箱";
+"inspector.metadata.committedAt" = "提交时间";
+"inspector.noMessage" = "没有额外的提交说明。";
+"inspector.filesChanged" = "文件：{count}";
+"inspector.binary" = "二进制";
+"inspector.noFiles" = "没有文件变更。";
+"inspector.fileStatus.added" = "新增文件";
+"inspector.fileStatus.modified" = "修改文件";
+"inspector.fileStatus.deleted" = "删除文件";
+"inspector.fileStatus.renamed" = "重命名文件";
+"inspector.fileStatus.copied" = "复制文件";
 
 "status.ready" = "就绪";
 "status.loadingRepository" = "正在加载代码仓…";
 "status.loadingBranch" = "正在加载 {branch} 的提交记录…";
-"status.loadingCommit" = "正在加载提交 {oid}…";
 "status.runningCommand" = "正在执行 {command}…";
 "status.repositoryLoaded" = "{branch} · 已加载 {count} 条提交 · 领先 {ahead}，落后 {behind}";
 "status.branchPreview" = "{branch} · 正在预览 {count} 条提交 · 工作区仍在 {current}";
@@ -59,13 +80,18 @@
 "status.repositoryDirty" = "工作区存在修改";
 "status.emptyRepository" = "这个代码仓还没有提交。";
 "status.filteredCount" = "显示 {visible} / {total} 条已加载提交";
-"status.copiedHash" = "已复制 {oid}";
 "status.operationComplete" = "操作完成";
+"status.loadingGitIdentity" = "正在读取 Git 信息…";
+"status.savingGitIdentity" = "正在保存 Git 信息…";
+"status.globalGitIdentitySaved" = "全局 Git 信息已保存。";
+"status.repositoryGitIdentitySaved" = "项目 Git 信息已保存。";
 
 "dialog.openRepository.title" = "打开 Git 代码仓";
 "dialog.choose" = "选择";
 "dialog.cancel" = "取消";
 "dialog.run" = "执行";
+"dialog.delete" = "删除";
+"dialog.save" = "保存";
 "dialog.close" = "关闭";
 "dialog.confirm.title" = "确认 Git 操作";
 "dialog.preview.example" = "最简单的例子";
@@ -80,8 +106,13 @@
 "dialog.upstream.value" = "远程分支，例如 origin/main";
 "dialog.track.title" = "跟踪远程分支";
 "dialog.track.localName" = "本地分支名称";
-"dialog.squash.title" = "压缩最近两条提交";
+"dialog.squash.title" = "压缩所选提交";
 "dialog.squash.message" = "合并后的提交信息";
+"dialog.deleteAgain.title" = "再次确认删除";
+"dialog.gitIdentity.global.title" = "修改全局 Git 信息";
+"dialog.gitIdentity.repository.title" = "修改项目 Git 信息";
+"dialog.gitIdentity.name" = "姓名（user.name）";
+"dialog.gitIdentity.email" = "邮箱（user.email）";
 "dialog.error.title" = "Git 操作失败";
 "dialog.result.title" = "Git 操作完成";
 "dialog.recovery" = "恢复引用：{recovery}";
@@ -94,13 +125,18 @@
 "disabled.currentBranchRequired" = "请先切换到这个分支，再执行推送。";
 "disabled.branchAlreadyCheckedOut" = "当前分支已经在这个 Worktree 中签出。";
 "disabled.remoteHead" = "远程 HEAD 指针不能创建为本地跟踪分支。";
+"disabled.multipleCommitsRequired" = "请至少选择两条提交后再压缩。";
+"disabled.squashMustStartAtHead" = "所选范围必须从 HEAD 开始。";
+"disabled.contiguousCommitRangeRequired" = "请选择沿第一父提交连续的一段提交。";
+"disabled.mergeCommitRangeUnsupported" = "所选范围不能包含合并提交。";
+"disabled.currentWorktree" = "不能删除当前 Worktree。";
+"disabled.lockedWorktree" = "请先解锁这个 Worktree，再执行删除。";
+"disabled.prunableWorktree" = "这个 Worktree 目录已缺失，请先用 Git 清理记录。";
+"disabled.dirtyWorktree" = "删除前请先提交、暂存或丢弃这个 Worktree 中的修改。";
 
 "warning.pushState" = "本地分支领先 {ahead} 条提交，落后 {behind} 条提交。";
 "warning.publishedRewrite" = "这会改写可能已经发布的历史，之后推送可能需要使用 force-with-lease。";
 
-"command.copyHash.title" = "复制提交 Hash";
-"command.copyHash.description" = "复制所选提交的完整对象 ID。";
-"command.copyHash.example" = "把 Hash 粘贴到 Issue 或终端命令中。";
 "command.cherryPick.title" = "Cherry-pick";
 "command.cherryPick.description" = "把所选提交的改动应用到当前分支。";
 "command.cherryPick.example" = "把 release 分支上的一个修复带到 main。";
@@ -116,9 +152,9 @@
 "command.removeLatestKeepChanges.title" = "移除最近提交并保留修改…";
 "command.removeLatestKeepChanges.description" = "把当前分支移到父提交，同时把被移除提交的文件修改保留为未暂存状态。";
 "command.removeLatestKeepChanges.example" = "撤销一次误提交，然后继续修改文件。";
-"command.squashLatestTwo.title" = "压缩最近两条提交…";
-"command.squashLatestTwo.description" = "通过 amend，把 HEAD 和它的父提交组合为一条提交。";
-"command.squashLatestTwo.example" = "把“实现功能”和“修正拼写”组合成一条提交。";
+"command.squashSelected.title" = "压缩所选提交…";
+"command.squashSelected.description" = "把从 {last} 到 {first} 的 {count} 条连续提交压缩为一条。";
+"command.squashSelected.example" = "选择 HEAD 及其后连续三条父提交，再合并为一条完整提交。";
 "command.switchBranch.title" = "切换到这个分支";
 "command.switchBranch.description" = "在当前 Worktree 中签出所选本地分支。";
 "command.switchBranch.example" = "从 main 切换到 feature/login。";
@@ -143,6 +179,15 @@
 "command.openWorktree.title" = "在 Finder 中打开 Worktree";
 "command.openWorktree.description" = "在 Finder 中显示所选 Worktree 目录。";
 "command.openWorktree.example" = "在独立 Finder 窗口中打开 hotfix 工作区。";
+"command.deleteWorktree.title" = "删除 Worktree…";
+"command.deleteWorktree.description" = "移除位于 {path} 的 Worktree，并删除其目录。";
+"command.deleteWorktree.example" = "功能分支合并后，删除干净的 hotfix Worktree。";
+"command.deleteTag.title" = "删除标签…";
+"command.deleteTag.description" = "从当前代码仓删除本地标签 {name}。";
+"command.deleteTag.example" = "删除名称错误的本地发布标签。";
+"command.deleteRemoteBranch.title" = "删除远程分支…";
+"command.deleteRemoteBranch.description" = "从 {remote} 删除 {branch}；如果远端存在未获取的更新，lease 会拒绝删除。";
+"command.deleteRemoteBranch.example" = "从 origin 删除已经合并的功能分支。";
 
 "result.fetch" = "远程引用已更新。";
 "result.push" = "当前分支已推送到上游。";
@@ -156,7 +201,10 @@
 "result.setUpstream" = "{branch} 现在跟踪 {upstream}。";
 "result.trackRemoteBranch" = "本地分支 {name} 现在跟踪 {upstream}。";
 "result.removeLatestKeepChanges" = "已移除最近提交，文件修改仍保留在工作区。";
-"result.squashLatestTwo" = "最近两条提交已组合。";
+"result.squashSelected" = "已压缩所选的 {count} 条提交。";
+"result.deleteWorktree" = "已删除位于 {path} 的 Worktree。";
+"result.deleteTag" = "已删除本地标签 {name}。";
+"result.deleteRemoteBranch" = "已删除远程分支 {remote}/{branch}。";
 
 "error.io" = "文件或进程操作失败。";
 "error.invalidJson" = "Swift 与 Rust 层交换了无效数据。";
@@ -168,6 +216,7 @@
 "error.notRepository" = "所选文件夹不是 Git 工作区：{path}";
 "error.gitFailed" = "Git 命令执行失败：{command}";
 "error.invalidCommit" = "提交 {oid} 不存在。";
+"error.invalidCommitDetail" = "Git 返回的提交 {oid} 详情格式异常。";
 "error.invalidRevision" = "分支或版本 {revision} 不存在。";
 "error.unsupportedCommand" = "演示版不支持命令 {command}。";
 "error.noUpstream" = "当前分支没有上游，请先设置上游分支。";
@@ -176,3 +225,18 @@
 "error.parentRequired" = "提交 {oid} 没有父提交。";
 "error.cleanWorktreeRequired" = "改写历史前，请先提交或暂存工作区修改。";
 "error.invalidBranchName" = "“{name}”不是有效的 Git 分支名称。";
+"error.multipleCommitsRequired" = "请至少选择两条提交后再压缩。";
+"error.squashMustStartAtHead" = "所选提交范围必须从 HEAD 开始。";
+"error.contiguousCommitRangeRequired" = "所选提交不是沿第一父提交连续的一段历史。";
+"error.mergeCommitRangeUnsupported" = "这个操作不能压缩所选范围中的合并提交。";
+"error.referenceNotFound" = "Git 引用 {name} 已不存在。";
+"error.worktreeNotFound" = "Worktree {path} 已不在注册列表中。";
+"error.currentWorktree" = "不能删除当前 Worktree。";
+"error.lockedWorktree" = "Worktree {path} 已锁定。";
+"error.prunableWorktree" = "Worktree {path} 的目录已缺失，请先用 Git 清理记录。";
+"error.dirtyWorktree" = "Worktree {path} 存在修改，不能删除。";
+"error.worktreeHeadMissing" = "Worktree {path} 没有可恢复的 HEAD。";
+"error.invalidTagName" = "“{name}”不是有效的标签名称。";
+"error.invalidRemoteBranch" = "“{name}”不是有效的远程分支。";
+"error.remoteNotFound" = "没有找到与 {name} 匹配的远程仓库。";
+"error.remoteHead" = "不能删除远程 HEAD 指针。";

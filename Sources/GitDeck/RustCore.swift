@@ -40,6 +40,29 @@ final class RustCore {
         return try decode(pointer, as: CommitDetail.self)
     }
 
+    func gitIdentity(scope: GitIdentityScope, path: String?) throws -> GitIdentity {
+        let json = try encode(GitIdentityQuery(scope: scope, path: path))
+        let pointer = json.withCString { gr_git_identity($0) }
+        return try decode(pointer, as: GitIdentity.self)
+    }
+
+    func setGitIdentity(
+        scope: GitIdentityScope,
+        path: String?,
+        name: String,
+        email: String
+    ) throws -> GitIdentity {
+        let update = GitIdentityUpdate(
+            scope: scope,
+            path: path,
+            name: name,
+            email: email
+        )
+        let json = try encode(update)
+        let pointer = json.withCString { gr_set_git_identity($0) }
+        return try decode(pointer, as: GitIdentity.self)
+    }
+
     func availableCommands(path: String, context: CommandContext) throws -> [CommandDescriptor] {
         let json = try encode(context)
         let pointer = path.withCString { pathPointer in

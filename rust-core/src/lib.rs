@@ -71,6 +71,36 @@ struct RepositoryInfo {
     name: String,
 }
 
+#[derive(Clone, Copy, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+enum GitIdentityScope {
+    Global,
+    Repository,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct GitIdentityQuery {
+    scope: GitIdentityScope,
+    path: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct GitIdentityUpdate {
+    scope: GitIdentityScope,
+    path: Option<String>,
+    name: Option<String>,
+    email: Option<String>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct GitIdentity {
+    name: Option<String>,
+    email: Option<String>,
+}
+
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct RepositorySnapshot {
@@ -125,7 +155,30 @@ struct WorktreeSummary {
 #[serde(rename_all = "camelCase")]
 struct CommitDetail {
     oid: String,
-    text: String,
+    short_oid: String,
+    subject: String,
+    body: String,
+    author_name: String,
+    author_email: String,
+    author_date: String,
+    committer_name: String,
+    committer_email: String,
+    committer_date: String,
+    decorations: String,
+    files: Vec<CommitFileChange>,
+    additions: u64,
+    deletions: u64,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct CommitFileChange {
+    status: String,
+    path: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    previous_path: Option<String>,
+    additions: Option<u64>,
+    deletions: Option<u64>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -133,9 +186,11 @@ struct CommitDetail {
 struct CommandContext {
     kind: String,
     oid: Option<String>,
+    oids: Option<Vec<String>>,
     ref_name: Option<String>,
     reference_kind: Option<String>,
     is_current: Option<bool>,
+    path: Option<String>,
 }
 
 #[derive(Clone, Serialize)]
@@ -157,6 +212,7 @@ struct CommandDescriptor {
 struct CommandRequest {
     command: String,
     oid: Option<String>,
+    oids: Option<Vec<String>>,
     name: Option<String>,
     path: Option<String>,
     branch: Option<String>,
@@ -181,7 +237,7 @@ struct CommandPreview {
     description_key: String,
     example_key: String,
     risk: String,
-    requires_confirmation: bool,
+    confirmation_count: u8,
     arguments: BTreeMap<String, String>,
     command_lines: Vec<String>,
     warnings: Vec<LocalizedMessage>,
@@ -195,6 +251,34 @@ struct OperationResult {
     details: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     recovery_ref: Option<String>,
+}
+
+struct DeletionPlan {
+    arguments: BTreeMap<String, String>,
+    command_args: Vec<String>,
+    recovery_oid: String,
+}
+
+#[derive(Clone, Copy)]
+enum SquashSelectionIssue {
+    MultipleRequired,
+    MustStartAtHead,
+    CleanWorktreeRequired,
+    ContiguousRangeRequired,
+    MergeCommitUnsupported,
+}
+
+struct SquashSelection {
+    oids: Vec<String>,
+    issue: Option<SquashSelectionIssue>,
+}
+
+struct SquashPlan {
+    arguments: BTreeMap<String, String>,
+    reset_args: Vec<String>,
+    commit_args: Vec<String>,
+    head_oid: String,
+    published: bool,
 }
 
 struct GitOutput {
@@ -340,6 +424,94 @@ fn discover_repository(path: &str) -> Result<RepositoryInfo, CoreError> {
 
 fn repository_root(path: &str) -> Result<PathBuf, CoreError> {
     discover_repository(path).map(|repository| PathBuf::from(repository.root))
+}
+
+fn git_identity_root(scope: GitIdentityScope, path: Option<&str>) -> Result<PathBuf, CoreError> {
+    match scope {
+        GitIdentityScope::Global => Ok(PathBuf::from("/")),
+        GitIdentityScope::Repository => repository_root(required(path, "path")?),
+    }
+}
+
+fn git_identity_scope_flag(scope: GitIdentityScope) -> &'static str {
+    match scope {
+        GitIdentityScope::Global => "--global",
+        GitIdentityScope::Repository => "--local",
+    }
+}
+
+fn read_git_config_value(
+    root: &Path,
+    scope: GitIdentityScope,
+    key: &str,
+) -> Result<Option<String>, CoreError> {
+    let args = [
+        "config".to_string(),
+        git_identity_scope_flag(scope).to_string(),
+        "--get".to_string(),
+        "--".to_string(),
+        key.to_string(),
+    ];
+    let output = git_command(root, &args).output()?;
+    let text = output_text(&output);
+    if output.status.success() {
+        return Ok(Some(text.stdout.trim().to_string()).filter(|value| !value.is_empty()));
+    }
+    if output.status.code() == Some(1) && text.stderr.trim().is_empty() {
+        return Ok(None);
+    }
+
+    let details = if text.stderr.trim().is_empty() {
+        text.stdout
+    } else {
+        text.stderr
+    };
+    Err(CoreError::new("error.gitFailed")
+        .argument("command", display_git_command(root, &args))
+        .details(details.trim().to_string()))
+}
+
+fn git_identity(query: &GitIdentityQuery) -> Result<GitIdentity, CoreError> {
+    let root = git_identity_root(query.scope, query.path.as_deref())?;
+    Ok(GitIdentity {
+        name: read_git_config_value(&root, query.scope, "user.name")?,
+        email: read_git_config_value(&root, query.scope, "user.email")?,
+    })
+}
+
+fn set_git_identity(update: &GitIdentityUpdate) -> Result<GitIdentity, CoreError> {
+    let root = git_identity_root(update.scope, update.path.as_deref())?;
+    let name = required(update.name.as_deref(), "user.name")?.trim();
+    let email = required(update.email.as_deref(), "user.email")?.trim();
+    let scope_flag = git_identity_scope_flag(update.scope).to_string();
+
+    run_git(
+        &root,
+        &[
+            "config".to_string(),
+            scope_flag.clone(),
+            "--replace-all".to_string(),
+            "--".to_string(),
+            "user.name".to_string(),
+            name.to_string(),
+        ],
+    )?;
+    run_git(
+        &root,
+        &[
+            "config".to_string(),
+            scope_flag,
+            "--replace-all".to_string(),
+            "--".to_string(),
+            "user.email".to_string(),
+            email.to_string(),
+        ],
+    )?;
+
+    Ok(GitIdentity {
+        name: Some(name.to_string()),
+        email: Some(email.to_string()),
+    })
 }
 
 fn repository_snapshot(path: &str, commit_limit: u32) -> Result<RepositorySnapshot, CoreError> {
@@ -590,26 +762,203 @@ fn load_worktrees(root: &Path) -> Result<Vec<WorktreeSummary>, CoreError> {
     Ok(worktrees)
 }
 
+fn commit_diff_output(root: &Path, oid: &str, format: &str) -> Result<String, CoreError> {
+    let mut args = if let Some(parent) = parent_oid(root, oid) {
+        vec![
+            "diff".to_string(),
+            "--no-color".to_string(),
+            "--no-ext-diff".to_string(),
+            "--find-renames".to_string(),
+            format.to_string(),
+            "-z".to_string(),
+            parent,
+            oid.to_string(),
+        ]
+    } else {
+        vec![
+            "diff-tree".to_string(),
+            "--root".to_string(),
+            "--no-commit-id".to_string(),
+            "-r".to_string(),
+            "--no-color".to_string(),
+            "--no-ext-diff".to_string(),
+            "--find-renames".to_string(),
+            format.to_string(),
+            "-z".to_string(),
+            oid.to_string(),
+        ]
+    };
+    args.push("--".to_string());
+    Ok(run_git(root, &args)?.stdout)
+}
+
+fn invalid_commit_detail(oid: &str, details: &str) -> CoreError {
+    CoreError::new("error.invalidCommitDetail")
+        .argument("oid", short_oid(oid))
+        .details(details)
+}
+
+fn parse_file_statuses(oid: &str, output: &str) -> Result<Vec<CommitFileChange>, CoreError> {
+    let fields = output.split_terminator('\0').collect::<Vec<_>>();
+    let mut index = 0;
+    let mut files = Vec::new();
+    while index < fields.len() {
+        let status = fields[index];
+        index += 1;
+        if status.is_empty() {
+            continue;
+        }
+        let is_rename = status.starts_with('R') || status.starts_with('C');
+        let previous_path = if is_rename {
+            let value = fields.get(index).ok_or_else(|| {
+                invalid_commit_detail(oid, "missing source path in name-status output")
+            })?;
+            index += 1;
+            Some((*value).to_string())
+        } else {
+            None
+        };
+        let path = fields
+            .get(index)
+            .ok_or_else(|| invalid_commit_detail(oid, "missing path in name-status output"))?;
+        index += 1;
+        files.push(CommitFileChange {
+            status: status.to_string(),
+            path: (*path).to_string(),
+            previous_path,
+            additions: None,
+            deletions: None,
+        });
+    }
+    Ok(files)
+}
+
+fn parse_file_count(value: &str) -> Result<Option<u64>, CoreError> {
+    if value == "-" {
+        Ok(None)
+    } else {
+        value
+            .parse::<u64>()
+            .map(Some)
+            .map_err(|error| CoreError::new("error.invalidCommitDetail").details(error.to_string()))
+    }
+}
+
+type FileCountKey = (String, String);
+type FileCounts = (Option<u64>, Option<u64>);
+
+fn parse_file_counts(
+    oid: &str,
+    output: &str,
+) -> Result<BTreeMap<FileCountKey, FileCounts>, CoreError> {
+    let fields = output.split_terminator('\0').collect::<Vec<_>>();
+    let mut index = 0;
+    let mut counts = BTreeMap::new();
+    while index < fields.len() {
+        let header = fields[index];
+        index += 1;
+        if header.is_empty() {
+            continue;
+        }
+        let mut values = header.splitn(3, '\t');
+        let additions = values
+            .next()
+            .ok_or_else(|| invalid_commit_detail(oid, "missing additions in numstat output"))?;
+        let deletions = values
+            .next()
+            .ok_or_else(|| invalid_commit_detail(oid, "missing deletions in numstat output"))?;
+        let inline_path = values
+            .next()
+            .ok_or_else(|| invalid_commit_detail(oid, "missing path in numstat output"))?;
+        let (previous_path, path) = if inline_path.is_empty() {
+            let previous = fields.get(index).ok_or_else(|| {
+                invalid_commit_detail(oid, "missing source path in rename numstat output")
+            })?;
+            let current = fields.get(index + 1).ok_or_else(|| {
+                invalid_commit_detail(oid, "missing destination path in rename numstat output")
+            })?;
+            index += 2;
+            ((*previous).to_string(), (*current).to_string())
+        } else {
+            (String::new(), inline_path.to_string())
+        };
+        counts.insert(
+            (previous_path, path),
+            (
+                parse_file_count(additions).map_err(|error| {
+                    invalid_commit_detail(oid, &format!("invalid additions: {}", error.details))
+                })?,
+                parse_file_count(deletions).map_err(|error| {
+                    invalid_commit_detail(oid, &format!("invalid deletions: {}", error.details))
+                })?,
+            ),
+        );
+    }
+    Ok(counts)
+}
+
 fn commit_detail(path: &str, oid: &str) -> Result<CommitDetail, CoreError> {
     let root = repository_root(path)?;
     validate_oid(&root, oid)?;
-    let text = run_git(
+    let metadata_format = "%H%x00%h%x00%s%x00%b%x00%an%x00%ae%x00%aI%x00%cn%x00%ce%x00%cI%x00%D";
+    let metadata = run_git(
         &root,
         &[
             "show".to_string(),
-            "--no-color".to_string(),
-            "--no-ext-diff".to_string(),
-            "--stat".to_string(),
-            "--summary".to_string(),
-            "--format=fuller".to_string(),
-            "--date=iso-strict-local".to_string(),
+            "--no-patch".to_string(),
+            format!("--format={metadata_format}"),
             oid.to_string(),
+            "--".to_string(),
         ],
     )?
     .stdout;
+    let fields = metadata.splitn(11, '\0').collect::<Vec<_>>();
+    if fields.len() != 11 {
+        return Err(invalid_commit_detail(
+            oid,
+            "unexpected metadata field count",
+        ));
+    }
+
+    let status_output = commit_diff_output(&root, oid, "--name-status")?;
+    let count_output = commit_diff_output(&root, oid, "--numstat")?;
+    let mut files = parse_file_statuses(oid, &status_output)?;
+    let mut file_counts = parse_file_counts(oid, &count_output)?;
+    for file in &mut files {
+        let key = (
+            file.previous_path.clone().unwrap_or_default(),
+            file.path.clone(),
+        );
+        let (additions, deletions) = file_counts.remove(&key).ok_or_else(|| {
+            invalid_commit_detail(oid, &format!("missing numstat for {}", file.path))
+        })?;
+        file.additions = additions;
+        file.deletions = deletions;
+    }
+    if !file_counts.is_empty() {
+        return Err(invalid_commit_detail(
+            oid,
+            "numstat contains files missing from name-status output",
+        ));
+    }
+    let additions = files.iter().filter_map(|file| file.additions).sum();
+    let deletions = files.iter().filter_map(|file| file.deletions).sum();
+
     Ok(CommitDetail {
-        oid: oid.to_string(),
-        text,
+        oid: fields[0].to_string(),
+        short_oid: fields[1].to_string(),
+        subject: fields[2].to_string(),
+        body: fields[3].trim().to_string(),
+        author_name: fields[4].to_string(),
+        author_email: fields[5].to_string(),
+        author_date: fields[6].to_string(),
+        committer_name: fields[7].to_string(),
+        committer_email: fields[8].to_string(),
+        committer_date: fields[9].to_string(),
+        decorations: fields[10].trim().to_string(),
+        files,
+        additions,
+        deletions,
     })
 }
 
@@ -627,6 +976,326 @@ fn validate_oid(root: &Path, oid: &str) -> Result<(), CoreError> {
         Ok(())
     } else {
         Err(CoreError::new("error.invalidCommit").argument("oid", oid))
+    }
+}
+
+impl SquashSelectionIssue {
+    fn disabled_key(self) -> &'static str {
+        match self {
+            Self::MultipleRequired => "disabled.multipleCommitsRequired",
+            Self::MustStartAtHead => "disabled.squashMustStartAtHead",
+            Self::CleanWorktreeRequired => "disabled.cleanWorktreeRequired",
+            Self::ContiguousRangeRequired => "disabled.contiguousCommitRangeRequired",
+            Self::MergeCommitUnsupported => "disabled.mergeCommitRangeUnsupported",
+        }
+    }
+
+    fn error_key(self) -> &'static str {
+        match self {
+            Self::MultipleRequired => "error.multipleCommitsRequired",
+            Self::MustStartAtHead => "error.squashMustStartAtHead",
+            Self::CleanWorktreeRequired => "error.cleanWorktreeRequired",
+            Self::ContiguousRangeRequired => "error.contiguousCommitRangeRequired",
+            Self::MergeCommitUnsupported => "error.mergeCommitRangeUnsupported",
+        }
+    }
+}
+
+fn resolve_commit_oid(root: &Path, oid: &str) -> Result<String, CoreError> {
+    validate_oid(root, oid)?;
+    try_git(
+        root,
+        &[
+            "rev-parse".to_string(),
+            "--verify".to_string(),
+            format!("{oid}^{{commit}}"),
+        ],
+    )
+    .ok_or_else(|| CoreError::new("error.invalidCommit").argument("oid", oid))
+}
+
+fn commit_parent_oids(root: &Path, oid: &str) -> Result<Vec<String>, CoreError> {
+    let output = run_git(
+        root,
+        &[
+            "rev-list".to_string(),
+            "--parents".to_string(),
+            "-n".to_string(),
+            "1".to_string(),
+            oid.to_string(),
+        ],
+    )?
+    .stdout;
+    let mut fields = output.split_whitespace();
+    fields
+        .next()
+        .ok_or_else(|| CoreError::new("error.invalidCommit").argument("oid", oid))?;
+    Ok(fields.map(str::to_string).collect())
+}
+
+fn inspect_squash_selection(root: &Path, oids: &[String]) -> Result<SquashSelection, CoreError> {
+    if oids.len() < 2 {
+        return Ok(SquashSelection {
+            oids: Vec::new(),
+            issue: Some(SquashSelectionIssue::MultipleRequired),
+        });
+    }
+
+    let resolved = oids
+        .iter()
+        .map(|oid| resolve_commit_oid(root, oid))
+        .collect::<Result<Vec<_>, _>>()?;
+    let head = try_git(
+        root,
+        &[
+            "rev-parse".to_string(),
+            "--verify".to_string(),
+            "HEAD".to_string(),
+        ],
+    )
+    .ok_or_else(|| CoreError::new("error.noHead"))?;
+
+    let issue = if resolved.first() != Some(&head) {
+        Some(SquashSelectionIssue::MustStartAtHead)
+    } else if !is_clean(root) {
+        Some(SquashSelectionIssue::CleanWorktreeRequired)
+    } else {
+        let mut issue = None;
+        for (index, oid) in resolved.iter().enumerate() {
+            let parents = commit_parent_oids(root, oid)?;
+            if parents.len() > 1 {
+                issue = Some(SquashSelectionIssue::MergeCommitUnsupported);
+                break;
+            }
+            if let Some(next_oid) = resolved.get(index + 1)
+                && parents.first() != Some(next_oid)
+            {
+                issue = Some(SquashSelectionIssue::ContiguousRangeRequired);
+                break;
+            }
+        }
+        issue
+    };
+
+    Ok(SquashSelection {
+        oids: resolved,
+        issue,
+    })
+}
+
+fn squash_selection_disabled_reason(
+    root: &Path,
+    oids: &[String],
+) -> Result<Option<&'static str>, CoreError> {
+    Ok(inspect_squash_selection(root, oids)?
+        .issue
+        .map(SquashSelectionIssue::disabled_key))
+}
+
+fn squash_plan(root: &Path, request: &CommandRequest) -> Result<SquashPlan, CoreError> {
+    let oids = request
+        .oids
+        .as_deref()
+        .ok_or_else(|| CoreError::new("error.missingArgument").argument("name", "oids"))?;
+    let message = required(request.message.as_deref(), "message")?;
+    let selection = inspect_squash_selection(root, oids)?;
+    if let Some(issue) = selection.issue {
+        return Err(CoreError::new(issue.error_key()));
+    }
+
+    let head_oid = selection.oids[0].clone();
+    let oldest_oid = selection.oids[selection.oids.len() - 1].clone();
+    let mut arguments = BTreeMap::new();
+    arguments.insert("count".to_string(), selection.oids.len().to_string());
+    arguments.insert("first".to_string(), short_oid(&head_oid));
+    arguments.insert("last".to_string(), short_oid(&oldest_oid));
+    arguments.insert("message".to_string(), message.to_string());
+    let reset_args = vec!["reset".to_string(), "--soft".to_string(), oldest_oid];
+    let commit_args = vec![
+        "commit".to_string(),
+        "--amend".to_string(),
+        "--allow-empty".to_string(),
+        "-m".to_string(),
+        message.to_string(),
+    ];
+    let published = selection.oids.iter().any(|oid| is_published(root, oid));
+
+    Ok(SquashPlan {
+        arguments,
+        reset_args,
+        commit_args,
+        head_oid,
+        published,
+    })
+}
+
+fn resolve_ref_oid(root: &Path, reference: &str) -> Result<String, CoreError> {
+    try_git(
+        root,
+        &[
+            "rev-parse".to_string(),
+            "--verify".to_string(),
+            "--quiet".to_string(),
+            reference.to_string(),
+        ],
+    )
+    .ok_or_else(|| CoreError::new("error.referenceNotFound").argument("name", reference))
+}
+
+fn find_worktree(root: &Path, path: &str) -> Result<WorktreeSummary, CoreError> {
+    let requested = PathBuf::from(path);
+    let canonical_requested = requested
+        .canonicalize()
+        .unwrap_or_else(|_| requested.clone());
+    load_worktrees(root)?
+        .into_iter()
+        .find(|worktree| {
+            if worktree.path == path {
+                return true;
+            }
+            let candidate = PathBuf::from(&worktree.path);
+            candidate
+                .canonicalize()
+                .unwrap_or(candidate)
+                .eq(&canonical_requested)
+        })
+        .ok_or_else(|| CoreError::new("error.worktreeNotFound").argument("path", path))
+}
+
+fn worktree_removal_issue(worktree: &WorktreeSummary) -> Option<&'static str> {
+    if worktree.is_current {
+        Some("disabled.currentWorktree")
+    } else if worktree.is_locked {
+        Some("disabled.lockedWorktree")
+    } else if worktree.is_prunable {
+        Some("disabled.prunableWorktree")
+    } else if !is_clean(Path::new(&worktree.path)) {
+        Some("disabled.dirtyWorktree")
+    } else {
+        None
+    }
+}
+
+fn worktree_delete_disabled_reason(
+    root: &Path,
+    path: &str,
+) -> Result<Option<&'static str>, CoreError> {
+    Ok(worktree_removal_issue(&find_worktree(root, path)?))
+}
+
+fn worktree_deletion_plan(root: &Path, path: &str) -> Result<DeletionPlan, CoreError> {
+    let worktree = find_worktree(root, path)?;
+    if let Some(issue) = worktree_removal_issue(&worktree) {
+        let error_key = match issue {
+            "disabled.currentWorktree" => "error.currentWorktree",
+            "disabled.lockedWorktree" => "error.lockedWorktree",
+            "disabled.prunableWorktree" => "error.prunableWorktree",
+            _ => "error.dirtyWorktree",
+        };
+        return Err(CoreError::new(error_key).argument("path", &worktree.path));
+    }
+    let recovery_oid = worktree
+        .head_oid
+        .ok_or_else(|| CoreError::new("error.worktreeHeadMissing").argument("path", path))?;
+    let mut arguments = BTreeMap::new();
+    arguments.insert("path".to_string(), worktree.path.clone());
+    if let Some(branch) = worktree.branch {
+        arguments.insert("branch".to_string(), branch);
+    }
+    Ok(DeletionPlan {
+        arguments,
+        command_args: vec![
+            "worktree".to_string(),
+            "remove".to_string(),
+            "--".to_string(),
+            worktree.path,
+        ],
+        recovery_oid,
+    })
+}
+
+fn tag_deletion_plan(root: &Path, name: &str) -> Result<DeletionPlan, CoreError> {
+    let full_name = if name.starts_with("refs/tags/") {
+        name.to_string()
+    } else {
+        format!("refs/tags/{name}")
+    };
+    if !git_succeeds(root, &["check-ref-format".to_string(), full_name.clone()]) {
+        return Err(CoreError::new("error.invalidTagName").argument("name", name));
+    }
+    let recovery_oid = resolve_ref_oid(root, &full_name)?;
+    let short_name = full_name
+        .strip_prefix("refs/tags/")
+        .unwrap_or(&full_name)
+        .to_string();
+    let mut arguments = BTreeMap::new();
+    arguments.insert("name".to_string(), short_name.clone());
+    Ok(DeletionPlan {
+        arguments,
+        command_args: vec![
+            "tag".to_string(),
+            "--delete".to_string(),
+            "--".to_string(),
+            short_name,
+        ],
+        recovery_oid,
+    })
+}
+
+fn remote_branch_deletion_plan(root: &Path, name: &str) -> Result<DeletionPlan, CoreError> {
+    let full_name = name
+        .strip_prefix("refs/remotes/")
+        .map(|_| name)
+        .ok_or_else(|| CoreError::new("error.invalidRemoteBranch").argument("name", name))?;
+    let recovery_oid = resolve_ref_oid(root, full_name)?;
+    let short_name = full_name.strip_prefix("refs/remotes/").unwrap_or(full_name);
+    let remotes = run_git(root, &["remote".to_string()])?.stdout;
+    let remote = remotes
+        .lines()
+        .filter(|remote| short_name.starts_with(&format!("{remote}/")))
+        .max_by_key(|remote| remote.len())
+        .ok_or_else(|| CoreError::new("error.remoteNotFound").argument("name", short_name))?;
+    let branch = short_name
+        .strip_prefix(&format!("{remote}/"))
+        .filter(|branch| !branch.is_empty() && *branch != "HEAD")
+        .ok_or_else(|| CoreError::new("error.remoteHead"))?;
+    let remote_ref = format!("refs/heads/{branch}");
+    if !git_succeeds(root, &["check-ref-format".to_string(), remote_ref.clone()]) {
+        return Err(CoreError::new("error.invalidRemoteBranch").argument("name", short_name));
+    }
+
+    let mut arguments = BTreeMap::new();
+    arguments.insert("remote".to_string(), remote.to_string());
+    arguments.insert("branch".to_string(), branch.to_string());
+    Ok(DeletionPlan {
+        arguments,
+        command_args: vec![
+            "push".to_string(),
+            format!("--force-with-lease={remote_ref}:{recovery_oid}"),
+            "--delete".to_string(),
+            "--".to_string(),
+            remote.to_string(),
+            branch.to_string(),
+        ],
+        recovery_oid,
+    })
+}
+
+fn deletion_plan(root: &Path, request: &CommandRequest) -> Result<DeletionPlan, CoreError> {
+    let name = match request.command.as_str() {
+        "deleteWorktree" => required(request.path.as_deref(), "path")?,
+        "deleteTag" | "deleteRemoteBranch" => required(request.name.as_deref(), "name")?,
+        _ => {
+            return Err(
+                CoreError::new("error.unsupportedCommand").argument("command", &request.command)
+            );
+        }
+    };
+    match request.command.as_str() {
+        "deleteWorktree" => worktree_deletion_plan(root, name),
+        "deleteTag" => tag_deletion_plan(root, name),
+        "deleteRemoteBranch" => remote_branch_deletion_plan(root, name),
+        _ => unreachable!(),
     }
 }
 
@@ -658,10 +1327,28 @@ fn available_commands(
 
     match context.kind.as_str() {
         "commit" => {
-            let oid = context
-                .oid
-                .as_deref()
-                .ok_or_else(|| CoreError::new("error.missingArgument").argument("name", "oid"))?;
+            let selected_oids = context
+                .oids
+                .filter(|oids| !oids.is_empty())
+                .or_else(|| context.oid.map(|oid| vec![oid]))
+                .ok_or_else(|| CoreError::new("error.missingArgument").argument("name", "oids"))?;
+            for oid in &selected_oids {
+                validate_oid(&root, oid)?;
+            }
+
+            if selected_oids.len() > 1 {
+                let disabled_reason = squash_selection_disabled_reason(&root, &selected_oids)?;
+                commands.push(descriptor(
+                    "squashSelected",
+                    "rewrite",
+                    "destructive",
+                    disabled_reason.is_none(),
+                    disabled_reason,
+                ));
+                return Ok(commands);
+            }
+
+            let oid = &selected_oids[0];
             validate_oid(&root, oid)?;
             let head = try_git(
                 &root,
@@ -684,7 +1371,6 @@ fn available_commands(
                 None
             };
 
-            commands.push(descriptor("copyHash", "inspect", "normal", true, None));
             commands.push(descriptor(
                 "cherryPick",
                 "apply",
@@ -697,13 +1383,6 @@ fn available_commands(
             commands.push(descriptor("createWorktree", "branch", "normal", true, None));
             commands.push(descriptor(
                 "removeLatestKeepChanges",
-                "rewrite",
-                "destructive",
-                rewrite_reason.is_none(),
-                rewrite_reason,
-            ));
-            commands.push(descriptor(
-                "squashLatestTwo",
                 "rewrite",
                 "destructive",
                 rewrite_reason.is_none(),
@@ -756,10 +1435,36 @@ fn available_commands(
                     is_remote_head.then_some("disabled.remoteHead"),
                 ));
                 commands.push(descriptor("fetch", "sync", "normal", true, None));
+                commands.push(descriptor(
+                    "deleteRemoteBranch",
+                    "delete",
+                    "destructive",
+                    !is_remote_head,
+                    is_remote_head.then_some("disabled.remoteHead"),
+                ));
             }
         }
+        "tag" => {
+            let name = context.ref_name.as_deref().ok_or_else(|| {
+                CoreError::new("error.missingArgument").argument("name", "refName")
+            })?;
+            resolve_ref_oid(&root, name)?;
+            commands.push(descriptor("deleteTag", "delete", "destructive", true, None));
+        }
         "worktree" => {
+            let path = context
+                .path
+                .as_deref()
+                .ok_or_else(|| CoreError::new("error.missingArgument").argument("name", "path"))?;
+            let disabled_reason = worktree_delete_disabled_reason(&root, path)?;
             commands.push(descriptor("openWorktree", "inspect", "normal", true, None));
+            commands.push(descriptor(
+                "deleteWorktree",
+                "delete",
+                "destructive",
+                disabled_reason.is_none(),
+                disabled_reason,
+            ));
         }
         _ => {}
     }
@@ -769,7 +1474,7 @@ fn available_commands(
 
 fn command_metadata(id: &str) -> Result<CommandDescriptor, CoreError> {
     let (group, risk) = match id {
-        "copyHash" | "openWorktree" => ("inspect", "normal"),
+        "openWorktree" => ("inspect", "normal"),
         "cherryPick" | "revert" => ("apply", "caution"),
         "createBranch"
         | "createWorktree"
@@ -779,9 +1484,10 @@ fn command_metadata(id: &str) -> Result<CommandDescriptor, CoreError> {
         | "trackRemoteBranch"
         | "fetch" => ("branch", "normal"),
         "push" => ("sync", "caution"),
-        "forcePushWithLease" | "removeLatestKeepChanges" | "squashLatestTwo" => {
+        "forcePushWithLease" | "removeLatestKeepChanges" | "squashSelected" => {
             ("rewrite", "destructive")
         }
+        "deleteWorktree" | "deleteTag" | "deleteRemoteBranch" => ("delete", "destructive"),
         _ => return Err(CoreError::new("error.unsupportedCommand").argument("command", id)),
     };
     Ok(descriptor(id, group, risk, true, None))
@@ -793,7 +1499,7 @@ fn preview_command(path: &str, request: &CommandRequest) -> Result<CommandPrevie
     let mut arguments = BTreeMap::new();
     let mut command_lines = Vec::new();
     let mut warnings = Vec::new();
-    let mut requires_confirmation = false;
+    let mut confirmation_count = 0;
 
     match request.command.as_str() {
         "fetch" => {
@@ -830,7 +1536,7 @@ fn preview_command(path: &str, request: &CommandRequest) -> Result<CommandPrevie
                 "warning.pushState",
                 [("ahead", ahead.to_string()), ("behind", behind.to_string())],
             ));
-            requires_confirmation = true;
+            confirmation_count = 1;
         }
         "cherryPick" | "revert" => {
             let oid = required(request.oid.as_deref(), "oid")?;
@@ -846,7 +1552,7 @@ fn preview_command(path: &str, request: &CommandRequest) -> Result<CommandPrevie
                 ]
             };
             command_lines.push(display_git_command(&root, &args));
-            requires_confirmation = true;
+            confirmation_count = 1;
         }
         "createBranch" => {
             let name = required(request.name.as_deref(), "name")?;
@@ -952,37 +1658,25 @@ fn preview_command(path: &str, request: &CommandRequest) -> Result<CommandPrevie
             if is_published(&root, oid) {
                 warnings.push(localized_message("warning.publishedRewrite", []));
             }
-            requires_confirmation = true;
+            confirmation_count = 1;
         }
-        "squashLatestTwo" => {
-            let oid = required(request.oid.as_deref(), "oid")?;
-            let message = required(request.message.as_deref(), "message")?;
-            ensure_latest_rewrite(&root, oid)?;
-            let parent = parent_oid(&root, oid)
-                .ok_or_else(|| CoreError::new("error.parentRequired").argument("oid", oid))?;
-            arguments.insert("oid".to_string(), short_oid(oid));
-            arguments.insert("parent".to_string(), short_oid(&parent));
-            arguments.insert("message".to_string(), message.to_string());
-            command_lines.push(display_git_command(
-                &root,
-                &["reset".to_string(), "--soft".to_string(), parent.clone()],
-            ));
-            command_lines.push(display_git_command(
-                &root,
-                &[
-                    "commit".to_string(),
-                    "--amend".to_string(),
-                    "--allow-empty".to_string(),
-                    "-m".to_string(),
-                    message.to_string(),
-                ],
-            ));
-            if is_published(&root, &parent) {
+        "squashSelected" => {
+            let plan = squash_plan(&root, request)?;
+            command_lines.push(display_git_command(&root, &plan.reset_args));
+            command_lines.push(display_git_command(&root, &plan.commit_args));
+            if plan.published {
                 warnings.push(localized_message("warning.publishedRewrite", []));
             }
-            requires_confirmation = true;
+            arguments = plan.arguments;
+            confirmation_count = 1;
         }
-        "copyHash" | "openWorktree" => {}
+        "deleteWorktree" | "deleteTag" | "deleteRemoteBranch" => {
+            let plan = deletion_plan(&root, request)?;
+            command_lines.push(display_git_command(&root, &plan.command_args));
+            arguments = plan.arguments;
+            confirmation_count = 2;
+        }
+        "openWorktree" => {}
         _ => {
             return Err(
                 CoreError::new("error.unsupportedCommand").argument("command", &request.command)
@@ -995,7 +1689,7 @@ fn preview_command(path: &str, request: &CommandRequest) -> Result<CommandPrevie
         description_key: metadata.description_key,
         example_key: metadata.example_key,
         risk: metadata.risk,
-        requires_confirmation,
+        confirmation_count,
         arguments,
         command_lines,
         warnings,
@@ -1140,28 +1834,25 @@ fn execute_command(path: &str, request: &CommandRequest) -> Result<OperationResu
             arguments.insert("recovery".to_string(), backup);
             run_git(&root, &["reset".to_string(), "--mixed".to_string(), parent])?
         }
-        "squashLatestTwo" => {
-            let oid = required(request.oid.as_deref(), "oid")?;
-            let message = required(request.message.as_deref(), "message")?;
-            ensure_latest_rewrite(&root, oid)?;
-            let parent = parent_oid(&root, oid)
-                .ok_or_else(|| CoreError::new("error.parentRequired").argument("oid", oid))?;
-            let backup = create_recovery_ref(&root, oid)?;
+        "squashSelected" => {
+            let plan = squash_plan(&root, request)?;
+            let backup = create_recovery_ref(&root, &plan.head_oid)?;
             recovery_ref = Some(backup.clone());
-            arguments.insert("oid".to_string(), short_oid(oid));
+            arguments = plan.arguments;
             arguments.insert("recovery".to_string(), backup.clone());
-            run_git(&root, &["reset".to_string(), "--soft".to_string(), parent])?;
-            run_git(
-                &root,
-                &[
-                    "commit".to_string(),
-                    "--amend".to_string(),
-                    "--allow-empty".to_string(),
-                    "-m".to_string(),
-                    message.to_string(),
-                ],
-            )
-            .map_err(|mut error| {
+            run_git(&root, &plan.reset_args)?;
+            run_git(&root, &plan.commit_args).map_err(|mut error| {
+                error.details = format!("{}\nRecovery ref: {backup}", error.details);
+                error
+            })?
+        }
+        "deleteWorktree" | "deleteTag" | "deleteRemoteBranch" => {
+            let plan = deletion_plan(&root, request)?;
+            let backup = create_recovery_ref(&root, &plan.recovery_oid)?;
+            recovery_ref = Some(backup.clone());
+            arguments = plan.arguments;
+            arguments.insert("recovery".to_string(), backup.clone());
+            run_git(&root, &plan.command_args).map_err(|mut error| {
                 error.details = format!("{}\nRecovery ref: {backup}", error.details);
                 error
             })?
@@ -1386,6 +2077,36 @@ pub unsafe extern "C" fn gr_commit_detail(path: *const c_char, oid: *const c_cha
         let path = unsafe { string_argument(path, "path") }?;
         let oid = unsafe { string_argument(oid, "oid") }?;
         commit_detail(&path, &oid)
+    })();
+    api_json(result)
+}
+
+#[unsafe(no_mangle)]
+/// Returns the Git identity stored in the requested configuration scope.
+///
+/// # Safety
+///
+/// `query_json` must point to a valid, NUL-terminated UTF-8 JSON string.
+pub unsafe extern "C" fn gr_git_identity(query_json: *const c_char) -> *mut c_char {
+    let result = (|| {
+        let query_json = unsafe { string_argument(query_json, "query") }?;
+        let query: GitIdentityQuery = serde_json::from_str(&query_json)?;
+        git_identity(&query)
+    })();
+    api_json(result)
+}
+
+#[unsafe(no_mangle)]
+/// Updates `user.name` and `user.email` in the requested configuration scope.
+///
+/// # Safety
+///
+/// `update_json` must point to a valid, NUL-terminated UTF-8 JSON string.
+pub unsafe extern "C" fn gr_set_git_identity(update_json: *const c_char) -> *mut c_char {
+    let result = (|| {
+        let update_json = unsafe { string_argument(update_json, "update") }?;
+        let update: GitIdentityUpdate = serde_json::from_str(&update_json)?;
+        set_git_identity(&update)
     })();
     api_json(result)
 }

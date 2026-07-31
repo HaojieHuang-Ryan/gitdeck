@@ -17,6 +17,28 @@ struct RepositoryInfo: Decodable {
     let name: String
 }
 
+enum GitIdentityScope: String, Codable {
+    case global
+    case repository
+}
+
+struct GitIdentity: Decodable {
+    let name: String?
+    let email: String?
+}
+
+struct GitIdentityQuery: Encodable {
+    let scope: GitIdentityScope
+    let path: String?
+}
+
+struct GitIdentityUpdate: Encodable {
+    let scope: GitIdentityScope
+    let path: String?
+    let name: String
+    let email: String
+}
+
 struct RepositorySnapshot: Decodable {
     let root: String
     let currentBranch: String?
@@ -96,28 +118,54 @@ final class RepositorySession {
 
 struct CommitDetail: Decodable {
     let oid: String
-    let text: String
+    let shortOid: String
+    let subject: String
+    let body: String
+    let authorName: String
+    let authorEmail: String
+    let authorDate: String
+    let committerName: String
+    let committerEmail: String
+    let committerDate: String
+    let decorations: String
+    let files: [CommitFileChange]
+    let additions: UInt64
+    let deletions: UInt64
+}
+
+struct CommitFileChange: Decodable {
+    let status: String
+    let path: String
+    let previousPath: String?
+    let additions: UInt64?
+    let deletions: UInt64?
 }
 
 struct CommandContext: Codable {
     let kind: String
     var oid: String?
+    var oids: [String]?
     var refName: String?
     var referenceKind: String?
     var isCurrent: Bool?
+    var path: String?
 
     init(
         kind: String,
         oid: String? = nil,
+        oids: [String]? = nil,
         refName: String? = nil,
         referenceKind: String? = nil,
-        isCurrent: Bool? = nil
+        isCurrent: Bool? = nil,
+        path: String? = nil
     ) {
         self.kind = kind
         self.oid = oid
+        self.oids = oids
         self.refName = refName
         self.referenceKind = referenceKind
         self.isCurrent = isCurrent
+        self.path = path
     }
 }
 
@@ -135,6 +183,7 @@ struct CommandDescriptor: Decodable {
 struct CommandRequest: Codable {
     let command: String
     var oid: String?
+    var oids: [String]?
     var name: String?
     var path: String?
     var branch: String?
@@ -159,7 +208,7 @@ struct CommandPreview: Decodable {
     let descriptionKey: String
     let exampleKey: String
     let risk: String
-    let requiresConfirmation: Bool
+    let confirmationCount: Int
     let arguments: [String: String]
     let commandLines: [String]
     let warnings: [LocalizedMessage]
