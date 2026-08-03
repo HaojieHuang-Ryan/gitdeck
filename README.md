@@ -100,8 +100,8 @@ dist/GitDeck-<worktree-name>.app
 增量构建也会把最新核心打包进应用，同时保留 Swift 编译缓存。
 应用名使用当前 worktree 目录名作为后缀，例如 worktree `sidebar-fetch-navigation` 会生成
 `dist/GitDeck-sidebar-fetch-navigation.app`，便于在 Spotlight、Finder 和运行时区分不同
-功能版本。`clean` 和成功执行的 `finish --push-main` 都会删除当前 worktree 的完整 `dist/`，
-不会留下已经删除的 worktree 应用。
+功能版本。`clean` 会删除当前 worktree 的完整 `dist/`；成功执行的 `finish --push-main`
+会删除任务 worktree 与主 checkout 的完整构建产物，不会留下本次开发会话生成的应用。
 
 未配置证书时使用 ad-hoc 签名；这种签名在每次重建后可能再次触发 macOS 的
 Documents 访问授权。长期本地开发按以下方式创建稳定的本机签名身份：
@@ -182,14 +182,16 @@ GITDECK_GIT_PATH=/opt/homebrew/bin/git \
 占用当前前台 App；多个 worktree 的构建与 smoke 仍由仓库级锁控制资源并发。
 
 用户明确授权当前任务 push 后，Agent 使用以下单一命令执行 fetch、rebase、验证、
-push、并发更新重试，并在远端确认成功后清理当前任务 worktree 和本地分支：
+push、并发更新重试，并在远端确认成功后清理任务 worktree、主 checkout 的全部构建产物
+和本地任务分支：
 
 ```bash
 ./scripts/gitdeck-dev finish --push-main
 ```
 
-冲突、验证失败或 push 失败时会保留任务 worktree，便于诊断和恢复；不会 force push
-`main`，也不会清理其他 worktree 的构建产物。
+任务或主 checkout 的 Demo 正在运行时，命令会在 push 前要求先关闭。冲突、验证失败或
+push 失败时会保留任务 worktree，便于诊断和恢复；不会 force push `main`，也不会清理
+其他并行任务 worktree 的构建产物。
 
 ## Demo 边界
 

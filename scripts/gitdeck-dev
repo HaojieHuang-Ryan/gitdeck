@@ -32,7 +32,7 @@ Commands:
   demo [--jobs N] [--] [repo ...]   Reuse the running app, or build debug and launch it.
   verify [--jobs N]                  Run checks required by the current diff.
   clean                              Clean only this worktree's generated outputs.
-  finish --push-main [--jobs N]      After user authorization, publish and remove this worktree.
+  finish --push-main [--jobs N]      Publish, clean task/main outputs, and remove this worktree.
   help                               Show this help.
 
 Builds use 4 parallel jobs by default. Configure a stable local signing identity with:
@@ -470,33 +470,81 @@ verify_changes() {
     fi
 }
 
-# Cleanup resolves every target from this script's worktree root. It never uses
-# a shared target directory or enumerates sibling worktrees.
-clean_current_outputs() {
+# Cleanup only accepts a verified GitDeck worktree root and resolves every
+# generated target beneath it. It never enumerates unrelated sibling worktrees.
+validate_cleanup_root() {
+    local worktree_root="$1"
+    local resolved_root=""
+
+    case "$worktree_root" in
+        /*) ;;
+        *) die "cleanup requires an absolute worktree path: $worktree_root" ;;
+    esac
+    [ -f "$worktree_root/Package.swift" ] || \
+        die "cleanup root is missing Package.swift: $worktree_root"
+    [ -f "$worktree_root/rust-core/Cargo.toml" ] || \
+        die "cleanup root is missing rust-core/Cargo.toml: $worktree_root"
+    resolved_root="$(git -C "$worktree_root" rev-parse --show-toplevel 2>/dev/null || true)"
+    [ "$resolved_root" = "$worktree_root" ] || \
+        die "cleanup root is not a GitDeck worktree root: $worktree_root"
+}
+
+app_executable_for_worktree() {
+    local worktree_root="$1"
+    local worktree_name="${worktree_root:t}"
+    print -r -- "$worktree_root/dist/GitDeck-$worktree_name.app/Contents/MacOS/GitDeck"
+}
+
+ensure_outputs_cleanable() {
+    local worktree_root="$1"
+    local app_executable=""
+
+    validate_cleanup_root "$worktree_root"
+    require_commands ps
+    app_executable="$(app_executable_for_worktree "$worktree_root")"
+    [ -z "$(app_pids_for_executable "$app_executable")" ] || \
+        die "close the GitDeck demo built from $worktree_root before cleaning."
+}
+
+clean_outputs_for_worktree() {
+    local worktree_root="$1"
     local cargo_path="$(cargo_executable)"
+    local rust_manifest="$worktree_root/rust-core/Cargo.toml"
+    local rust_target_dir="$worktree_root/rust-core/target"
+    local swift_build_dir="$worktree_root/.build"
+    local dist_dir="$worktree_root/dist"
     local generated_dir
 
-    require_commands swift ps
-    [ -z "$(app_pids_for_executable "$APP_EXECUTABLE")" ] || \
-        die "close this worktree's running GitDeck app before cleaning."
+    require_commands swift
+    ensure_outputs_cleanable "$worktree_root"
 
-    "$cargo_path" clean --manifest-path "$RUST_MANIFEST" --target-dir "$RUST_TARGET_DIR"
-    swift package --package-path "$PROJECT_ROOT" --scratch-path "$SWIFT_BUILD_DIR" clean
+    "$cargo_path" clean --manifest-path "$rust_manifest" --target-dir "$rust_target_dir"
+    swift package --package-path "$worktree_root" --scratch-path "$swift_build_dir" clean
 
-    for generated_dir in "$SWIFT_BUILD_DIR" "$DIST_DIR"; do
+    for generated_dir in "$swift_build_dir" "$dist_dir"; do
         case "$generated_dir" in
-            "$PROJECT_ROOT/.build"|"$PROJECT_ROOT/dist")
+            "$worktree_root/.build"|"$worktree_root/dist")
                 [ ! -e "$generated_dir" ] || rm -r "$generated_dir"
                 ;;
             *) die "refusing to remove unexpected generated path: $generated_dir" ;;
         esac
     done
-    echo "Cleaned generated outputs only in $PROJECT_ROOT"
+    echo "Cleaned generated outputs in $worktree_root"
 }
 
 clean_with_lock() {
     acquire_lock build
-    clean_current_outputs
+    clean_outputs_for_worktree "$PROJECT_ROOT"
+    release_lock build
+}
+
+clean_finish_outputs_with_lock() {
+    local task_root="$1"
+    local main_worktree="$2"
+
+    acquire_lock build
+    clean_outputs_for_worktree "$task_root"
+    clean_outputs_for_worktree "$main_worktree"
     release_lock build
 }
 
@@ -546,6 +594,10 @@ finish_task() {
     [ -z "$(git -C "$main_worktree" status --porcelain --untracked-files=all)" ] || \
         die "the main worktree must be clean before finish."
     ensure_no_git_operation
+    acquire_lock demo
+    ensure_outputs_cleanable "$task_root"
+    ensure_outputs_cleanable "$main_worktree"
+    release_lock demo
 
     while [ "$attempt" -le 3 ]; do
         echo "Publish attempt $attempt of 3..."
@@ -559,6 +611,11 @@ finish_task() {
         git -C "$PROJECT_ROOT" rebase origin/main
         verify_changes "$jobs"
         pushed_head="$(git -C "$PROJECT_ROOT" rev-parse HEAD)"
+        # Hold the demo lock from the final preflight through cleanup so a new
+        # scripted launch cannot recreate or retain either session app.
+        acquire_lock demo
+        ensure_outputs_cleanable "$task_root"
+        ensure_outputs_cleanable "$main_worktree"
 
         if git -C "$PROJECT_ROOT" push origin HEAD:main; then
             git -C "$PROJECT_ROOT" fetch origin main
@@ -575,21 +632,25 @@ finish_task() {
         fi
         [ "$remote_after" != "$remote_before" ] || die "push failed without a concurrent main update."
 
+        release_lock demo
         attempt=$((attempt + 1))
     done
 
     [ "$attempt" -le 3 ] || die "push did not succeed after 3 attempts."
 
     git -C "$main_worktree" merge --ff-only origin/main
-    clean_with_lock
+    clean_finish_outputs_with_lock "$task_root" "$main_worktree"
     [ -z "$(git -C "$task_root" status --porcelain --untracked-files=all)" ] || \
         die "task worktree is not clean after generated output cleanup."
+    [ -z "$(git -C "$main_worktree" status --porcelain --untracked-files=all)" ] || \
+        die "main worktree is not clean after generated output cleanup."
 
     cd "$main_worktree"
     git worktree remove "$task_root"
     git branch -d "$branch"
+    release_lock demo
     release_lock publish
-    echo "Published $pushed_head to origin/main and removed worktree $task_root"
+    echo "Published $pushed_head, cleaned task/main outputs, and removed worktree $task_root"
 }
 
 cmd_build() {
