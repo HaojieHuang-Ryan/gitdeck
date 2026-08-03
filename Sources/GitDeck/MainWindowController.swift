@@ -8,6 +8,10 @@ private enum ScheduledFetchDefaults {
     static let retryDelay: TimeInterval = 5
 }
 
+private enum FetchButtonDefaults {
+    static let repositoriesKey = "GitDeck.FetchButton.ByRepository"
+}
+
 private enum RemoteBranchFavoritesDefaults {
     static let repositoriesKey = "GitDeck.RemoteBranchFavorites.ByRepository"
 }
@@ -84,8 +88,7 @@ final class MainWindowController: NSWindowController {
     private let repositoryTabStack = NSStackView()
     private let addRepositoryTabButton = NSButton()
     private let openButton = NSButton()
-    private let refreshButton = NSButton()
-    private let fetchButton = NSButton()
+    private let fetchControl = NSSegmentedControl()
     private let pushButton = NSButton()
     private let newBranchButton = NSButton()
     private let newWorktreeButton = NSButton()
@@ -268,8 +271,16 @@ final class MainWindowController: NSWindowController {
         visual.state = .active
 
         configureToolbarButton(openButton, symbol: "folder", action: #selector(openRepository(_:)))
-        configureToolbarButton(refreshButton, symbol: "arrow.clockwise", action: #selector(refresh(_:)))
-        configureToolbarButton(fetchButton, symbol: "arrow.down.circle", action: #selector(fetch(_:)))
+        fetchControl.segmentCount = 2
+        fetchControl.trackingMode = .momentary
+        fetchControl.segmentStyle = .rounded
+        fetchControl.segmentDistribution = .fit
+        fetchControl.controlSize = .large
+        fetchControl.font = .systemFont(ofSize: 13)
+        fetchControl.target = self
+        fetchControl.action = #selector(fetchControlActivated(_:))
+        fetchControl.setWidth(24, forSegment: 1)
+        fetchControl.setContentHuggingPriority(.required, for: .horizontal)
         configureToolbarButton(pushButton, symbol: "arrow.up.circle", action: #selector(push(_:)))
         configureToolbarButton(newBranchButton, symbol: "point.3.connected.trianglepath.dotted", action: #selector(newBranch(_:)))
         configureToolbarButton(newWorktreeButton, symbol: "square.split.2x1", action: #selector(newWorktree(_:)))
@@ -285,8 +296,7 @@ final class MainWindowController: NSWindowController {
 
         let stack = NSStackView(views: [
             openButton,
-            refreshButton,
-            fetchButton,
+            fetchControl,
             pushButton,
             newBranchButton,
             newWorktreeButton,
@@ -310,8 +320,6 @@ final class MainWindowController: NSWindowController {
         searchField.heightAnchor.constraint(equalToConstant: 32).isActive = true
         [
             openButton,
-            refreshButton,
-            fetchButton,
             pushButton,
             newBranchButton,
             newWorktreeButton,
@@ -319,6 +327,7 @@ final class MainWindowController: NSWindowController {
         ].forEach {
             $0.heightAnchor.constraint(equalTo: searchField.heightAnchor).isActive = true
         }
+        fetchControl.heightAnchor.constraint(equalTo: searchField.heightAnchor).isActive = true
         return visual
     }
 
@@ -1061,8 +1070,7 @@ final class MainWindowController: NSWindowController {
     private func applyLocalization() {
         window?.title = localizer.text("app.title")
         setButton(openButton, titleKey: "toolbar.open", tooltipKey: "toolbar.open.tooltip")
-        setButton(refreshButton, titleKey: "toolbar.refresh", tooltipKey: "toolbar.refresh.tooltip")
-        setButton(fetchButton, titleKey: "toolbar.fetch", tooltipKey: "toolbar.fetch.tooltip")
+        updateFetchControlPresentation()
         setButton(pushButton, titleKey: "toolbar.push", tooltipKey: "toolbar.push.tooltip")
         setButton(newBranchButton, titleKey: "toolbar.newBranch", tooltipKey: "toolbar.newBranch.tooltip")
         setButton(newWorktreeButton, titleKey: "toolbar.newWorktree", tooltipKey: "toolbar.newWorktree.tooltip")
@@ -1104,6 +1112,51 @@ final class MainWindowController: NSWindowController {
     private func setButton(_ button: NSButton, titleKey: String, tooltipKey: String) {
         button.title = localizer.text(titleKey)
         button.toolTip = localizer.text(tooltipKey)
+    }
+
+    private func updateFetchControlPresentation() {
+        let rebaseUpstream = repositoryInfo.map {
+            fetchRebasesUpstream(for: $0.root)
+        } ?? false
+        let modeKey = rebaseUpstream
+            ? "fetchBehavior.fetchRebase"
+            : "fetchBehavior.fetchOnly"
+        let mode = localizer.text(modeKey)
+        let accessibilityLabel = localizer.text(
+            "toolbar.fetch.accessibility",
+            arguments: ["mode": mode]
+        )
+        fetchControl.setLabel(localizer.text("toolbar.fetch"), forSegment: 0)
+        fetchControl.setImage(
+            NSImage(
+                systemSymbolName: "arrow.down.circle",
+                accessibilityDescription: nil
+            ),
+            forSegment: 0
+        )
+        fetchControl.setLabel("", forSegment: 1)
+        fetchControl.setImage(
+            NSImage(
+                systemSymbolName: "chevron.down",
+                accessibilityDescription: localizer.text(
+                    "toolbar.fetchMenu.accessibility"
+                )
+            ),
+            forSegment: 1
+        )
+        fetchControl.setToolTip(
+            localizer.text(
+                rebaseUpstream
+                    ? "toolbar.fetch.fetchRebase.tooltip"
+                    : "toolbar.fetch.fetchOnly.tooltip"
+            ),
+            forSegment: 0
+        )
+        fetchControl.setToolTip(
+            localizer.text("toolbar.fetchMenu.tooltip"),
+            forSegment: 1
+        )
+        fetchControl.cell?.setAccessibilityLabel(accessibilityLabel)
     }
 
     @objc func openRepository(_ sender: Any?) {
@@ -1157,10 +1210,6 @@ final class MainWindowController: NSWindowController {
                 }
             }
         }
-    }
-
-    @objc private func refresh(_ sender: Any?) {
-        refreshRepository()
     }
 
     private func refreshRepository() {
@@ -1288,10 +1337,10 @@ final class MainWindowController: NSWindowController {
 
     private func updateControlState() {
         let hasRepository = repositoryInfo != nil
+        updateFetchControlPresentation()
         addRepositoryTabButton.isEnabled = !isBusy
         openButton.isEnabled = !isBusy
-        refreshButton.isEnabled = hasRepository && !isBusy
-        fetchButton.isEnabled = hasRepository && !isBusy
+        fetchControl.isEnabled = hasRepository && !isBusy
         pushButton.isEnabled = hasRepository && !isBusy
         newBranchButton.isEnabled = hasRepository && !isBusy
         newWorktreeButton.isEnabled = hasRepository && !isBusy
@@ -1681,8 +1730,91 @@ final class MainWindowController: NSWindowController {
         }
     }
 
+    private func fetchRebasesUpstream(for root: String) -> Bool {
+        let repositories = UserDefaults.standard.dictionary(
+            forKey: FetchButtonDefaults.repositoriesKey
+        ) ?? [:]
+        return (repositories[root] as? NSNumber)?.boolValue ?? false
+    }
+
+    private func saveFetchRebasesUpstream(_ enabled: Bool, for root: String) {
+        var repositories = UserDefaults.standard.dictionary(
+            forKey: FetchButtonDefaults.repositoriesKey
+        ) ?? [:]
+        repositories[root] = enabled
+        UserDefaults.standard.set(repositories, forKey: FetchButtonDefaults.repositoriesKey)
+    }
+
+    @objc private func fetchControlActivated(_ sender: NSSegmentedControl) {
+        switch sender.selectedSegment {
+        case 0:
+            fetch(sender)
+        case 1:
+            showFetchBehaviorMenu(relativeTo: sender)
+        default:
+            break
+        }
+    }
+
+    private func showFetchBehaviorMenu(relativeTo control: NSView) {
+        guard let repositoryInfo else { return }
+
+        let rebaseUpstream = fetchRebasesUpstream(for: repositoryInfo.root)
+        let menu = NSMenu()
+        menu.autoenablesItems = false
+        let fetchOnlyItem = NSMenuItem(
+            title: localizer.text("fetchBehavior.fetchOnly"),
+            action: #selector(selectFetchBehavior(_:)),
+            keyEquivalent: ""
+        )
+        fetchOnlyItem.target = self
+        fetchOnlyItem.tag = 0
+        fetchOnlyItem.state = rebaseUpstream ? .off : .on
+        menu.addItem(fetchOnlyItem)
+
+        let fetchRebaseItem = NSMenuItem(
+            title: localizer.text("fetchBehavior.fetchRebase"),
+            action: #selector(selectFetchBehavior(_:)),
+            keyEquivalent: ""
+        )
+        fetchRebaseItem.target = self
+        fetchRebaseItem.tag = 1
+        fetchRebaseItem.state = rebaseUpstream ? .on : .off
+        menu.addItem(fetchRebaseItem)
+        menu.popUp(
+            positioning: nil,
+            at: NSPoint(x: control.bounds.minX, y: control.bounds.minY),
+            in: control
+        )
+    }
+
+    @objc private func selectFetchBehavior(_ sender: NSMenuItem) {
+        guard let repositoryInfo else { return }
+        let rebaseUpstream = sender.tag == 1
+        saveFetchRebasesUpstream(rebaseUpstream, for: repositoryInfo.root)
+        updateFetchControlPresentation()
+        statusLabel.stringValue = localizer.text(
+            "status.fetchBehaviorSaved",
+            arguments: [
+                "repository": repositoryInfo.name,
+                "mode": localizer.text(
+                    rebaseUpstream
+                        ? "fetchBehavior.fetchRebase"
+                        : "fetchBehavior.fetchOnly"
+                )
+            ]
+        )
+    }
+
     @objc private func fetch(_ sender: Any?) {
-        run(request: CommandRequest(command: "fetch"))
+        guard let repositoryInfo else { return }
+        run(
+            request: CommandRequest(
+                command: fetchRebasesUpstream(for: repositoryInfo.root)
+                    ? "fetchRebaseUpstream"
+                    : "fetch"
+            )
+        )
     }
 
     @objc private func push(_ sender: Any?) {

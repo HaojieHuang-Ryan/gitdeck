@@ -23,10 +23,14 @@
 - 本地分支、远程分支、Tag、Worktree 侧栏；本地分支和 Worktree 使用蓝色向下、绿色向上
   箭头显示相对 upstream 的落后与领先提交数
 - 远程分支按 `/` 前缀显示为可展开的目录树，例如 `origin/feature/login` 显示在
-  `origin → feature` 下；右键可持久化添加或取消星标，已星标分支在所在目录中置顶
+  `origin → feature` 下；远程默认分支的 `HEAD` 符号指针不作为普通分支显示；右键可
+  持久化添加或取消星标，已星标分支在所在目录中置顶
 - 侧栏、提交列表和详情面板可拖动分隔线调整宽度，并保留最小可用宽度
 - 双击本地或远程分支只预览提交记录；切换分支仅通过右键菜单执行
-- Fetch、Push、新建分支、新建 Worktree
+- 顶部“获取”使用紧凑的分段按钮：左侧执行当前模式，右侧箭头菜单可为每个代码仓分别
+  选择仅 Fetch，或只 Fetch 当前分支的远程 upstream 后再 Rebase；组合模式不更新其他
+  远程分支和 Tag，执行前展示影响并显式确认
+- Push、新建分支、新建 Worktree
 - 左下角用户按钮中的“设置…”可为当前页签对应的代码仓配置定时 Fetch；每个代码仓分别
   持久化启用状态和整数分钟间隔、分别显示下一次 Fetch 时间，默认启用且互不影响
 - 左下角用户按钮也可修改全局或当前仓库的 `user.name` 与 `user.email`；项目配置严格
@@ -92,6 +96,8 @@ dist/GitDeck-<worktree-name>.app
 构建默认最多使用 4 个并发 job，避免 Swift 和 Rust 同时占满全部 CPU。可以用
 `--jobs N` 显式调整。不同 worktree 共用仓库级构建锁，因此多个 Agent 不会同时执行
 高负载构建；每个 worktree 的 `.build/`、`rust-core/target/` 和应用产物仍相互隔离。
+构建入口会在 Rust 静态库完成后重新链接 Swift 可执行文件，确保仅修改 Rust core 时
+增量构建也会把最新核心打包进应用，同时保留 Swift 编译缓存。
 应用名使用当前 worktree 目录名作为后缀，例如 worktree `sidebar-fetch-navigation` 会生成
 `dist/GitDeck-sidebar-fetch-navigation.app`，便于在 Spotlight、Finder 和运行时区分不同
 功能版本。`clean` 和成功执行的 `finish --push-main` 都会删除当前 worktree 的完整 `dist/`，

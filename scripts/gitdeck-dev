@@ -278,13 +278,6 @@ build_app() {
 
     [ -f "$rust_library" ] || die "Rust build did not produce $rust_library."
 
-    swift build \
-        --package-path "$PROJECT_ROOT" \
-        --scratch-path "$SWIFT_BUILD_DIR" \
-        --configuration "$configuration" \
-        --jobs "$jobs" \
-        -Xlinker "-L$rust_library_dir"
-
     local swift_binary_dir
     swift_binary_dir="$(swift build \
         --package-path "$PROJECT_ROOT" \
@@ -292,6 +285,22 @@ build_app() {
         --configuration "$configuration" \
         --show-bin-path)"
     local swift_binary="$swift_binary_dir/GitDeck"
+    case "$swift_binary" in
+        "$SWIFT_BUILD_DIR"/*/GitDeck) ;;
+        *) die "Swift build returned an unexpected executable path: $swift_binary" ;;
+    esac
+
+    # SwiftPM does not track the externally linked Rust archive as an input.
+    # Remove only the product so every Rust build is followed by a fresh link.
+    rm -f "$swift_binary"
+
+    swift build \
+        --package-path "$PROJECT_ROOT" \
+        --scratch-path "$SWIFT_BUILD_DIR" \
+        --configuration "$configuration" \
+        --jobs "$jobs" \
+        -Xlinker "-L$rust_library_dir"
+
     [ -x "$swift_binary" ] || die "Swift build did not produce $swift_binary."
 
     package_app "$swift_binary" "$signing_identity"

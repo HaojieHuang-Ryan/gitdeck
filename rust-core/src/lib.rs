@@ -311,6 +311,25 @@ struct RebaseUpstreamPlan {
     head_oid: String,
 }
 
+struct RemoteUpstream {
+    full_name: String,
+    short_name: String,
+    remote: String,
+    remote_ref: String,
+}
+
+struct FetchRebaseUpstreamPlan {
+    branch: String,
+    upstream: String,
+    remote: String,
+    remote_ref: String,
+    arguments: BTreeMap<String, String>,
+    fetch_args: Vec<String>,
+    rebase_args: Vec<String>,
+    head_oid: String,
+    behind: usize,
+}
+
 struct GitOutput {
     stdout: String,
     stderr: String,
@@ -821,7 +840,7 @@ fn load_upstream_statuses(
 }
 
 fn load_references(root: &Path) -> Result<Vec<ReferenceSummary>, CoreError> {
-    let format = "%(refname)%00%(refname:short)%00%(objectname)%00%(upstream:short)%00%(upstream:track)%00%(HEAD)";
+    let format = "%(refname)%00%(refname:short)%00%(objectname)%00%(upstream:short)%00%(upstream:track)%00%(HEAD)%00%(symref)";
     let output = run_git(
         root,
         &[
@@ -838,7 +857,7 @@ fn load_references(root: &Path) -> Result<Vec<ReferenceSummary>, CoreError> {
     let mut references = Vec::new();
     for line in output.lines() {
         let fields: Vec<&str> = line.split('\0').collect();
-        if fields.len() < 6 {
+        if fields.len() < 7 {
             continue;
         }
         let kind = if fields[0].starts_with("refs/heads/") {
@@ -848,6 +867,9 @@ fn load_references(root: &Path) -> Result<Vec<ReferenceSummary>, CoreError> {
         } else {
             "tag"
         };
+        if kind == "remote" && !fields[6].is_empty() {
+            continue;
+        }
         let (ahead, behind) = if kind == "local" {
             parse_tracking_counts(fields[4])
         } else {
@@ -1479,6 +1501,102 @@ fn rebase_upstream_plan(root: &Path, name: &str) -> Result<RebaseUpstreamPlan, C
     })
 }
 
+fn remote_upstream(root: &Path, full_branch_name: &str) -> Result<RemoteUpstream, CoreError> {
+    let format = "%(upstream)%00%(upstream:short)%00%(upstream:remotename)%00%(upstream:remoteref)";
+    let output = run_git(
+        root,
+        &[
+            "for-each-ref".to_string(),
+            format!("--format={format}"),
+            full_branch_name.to_string(),
+        ],
+    )?
+    .stdout;
+    let fields = output
+        .lines()
+        .next()
+        .map(|line| line.split('\0').collect::<Vec<_>>())
+        .filter(|fields| fields.len() >= 4 && !fields[0].is_empty())
+        .ok_or_else(|| CoreError::new("error.noUpstream"))?;
+
+    let upstream = fields[0];
+    let short_name = fields[1];
+    let remote = fields[2];
+    let remote_ref = fields[3];
+    if remote.is_empty()
+        || remote == "."
+        || !upstream.starts_with("refs/remotes/")
+        || !remote_ref.starts_with("refs/heads/")
+        || !git_succeeds(
+            root,
+            &["check-ref-format".to_string(), upstream.to_string()],
+        )
+        || !git_succeeds(
+            root,
+            &["check-ref-format".to_string(), remote_ref.to_string()],
+        )
+    {
+        return Err(CoreError::new("error.upstreamNotRemote").argument("upstream", short_name));
+    }
+    let remotes = run_git(root, &["remote".to_string()])?.stdout;
+    if !remotes.lines().any(|candidate| candidate == remote) {
+        return Err(CoreError::new("error.remoteNotFound").argument("name", remote));
+    }
+
+    Ok(RemoteUpstream {
+        full_name: upstream.to_string(),
+        short_name: short_name.to_string(),
+        remote: remote.to_string(),
+        remote_ref: remote_ref.to_string(),
+    })
+}
+
+fn fetch_rebase_upstream_plan(root: &Path) -> Result<FetchRebaseUpstreamPlan, CoreError> {
+    let branch = try_git(
+        root,
+        &[
+            "symbolic-ref".to_string(),
+            "--quiet".to_string(),
+            "--short".to_string(),
+            "HEAD".to_string(),
+        ],
+    )
+    .filter(|value| !value.is_empty())
+    .ok_or_else(|| CoreError::new("error.currentBranchRequired"))?;
+    let (full_branch_name, _) = normalized_local_branch_name(root, &branch)?;
+    let state = inspect_rebase_upstream(root, &full_branch_name)?;
+    if !state.is_clean {
+        return Err(CoreError::new("error.cleanWorktreeRequired"));
+    }
+    let upstream = remote_upstream(root, &full_branch_name)?;
+
+    let mut arguments = BTreeMap::new();
+    arguments.insert("branch".to_string(), state.branch.clone());
+    arguments.insert("upstream".to_string(), upstream.short_name.clone());
+    arguments.insert("remote".to_string(), upstream.remote.clone());
+    arguments.insert("ahead".to_string(), state.ahead.to_string());
+    arguments.insert("behind".to_string(), state.behind.to_string());
+
+    Ok(FetchRebaseUpstreamPlan {
+        branch: state.branch,
+        upstream: upstream.full_name.clone(),
+        remote: upstream.remote.clone(),
+        remote_ref: upstream.remote_ref.clone(),
+        arguments,
+        fetch_args: vec![
+            "fetch".to_string(),
+            "--no-tags".to_string(),
+            "--prune".to_string(),
+            "--".to_string(),
+            upstream.remote,
+            format!("+{}:{}", upstream.remote_ref, upstream.full_name),
+        ],
+        rebase_args: vec!["rebase".to_string(), upstream.full_name],
+        head_oid: state.head_oid,
+        behind: state.behind,
+    })
+}
+
 fn local_branch_deletion_issue(root: &Path, name: &str) -> Result<Option<&'static str>, CoreError> {
     let (_, short_name) = normalized_local_branch_name(root, name)?;
     let current_branch = try_git(
@@ -1819,9 +1937,11 @@ fn command_metadata(id: &str) -> Result<CommandDescriptor, CoreError> {
         | "trackRemoteBranch"
         | "fetch" => ("branch", "normal"),
         "push" => ("sync", "caution"),
-        "rebaseUpstream" | "forcePushWithLease" | "removeLatestKeepChanges" | "squashSelected" => {
-            ("rewrite", "destructive")
-        }
+        "rebaseUpstream"
+        | "fetchRebaseUpstream"
+        | "forcePushWithLease"
+        | "removeLatestKeepChanges"
+        | "squashSelected" => ("rewrite", "destructive"),
         "deleteWorktree" | "deleteLocalBranch" | "deleteTag" | "deleteRemoteBranch" => {
             ("delete", "destructive")
         }
@@ -1846,6 +1966,26 @@ fn preview_command(path: &str, request: &CommandRequest) -> Result<CommandPrevie
                 arguments.insert("remote".to_string(), remote.to_string());
             }
             command_lines.push(display_git_command(&root, &args));
+        }
+        "fetchRebaseUpstream" => {
+            let plan = fetch_rebase_upstream_plan(&root)?;
+            command_lines.push(display_git_command(&root, &plan.fetch_args));
+            command_lines.push(display_git_command(&root, &plan.rebase_args));
+            warnings.push(localized_message(
+                "warning.fetchRebaseState",
+                [
+                    (
+                        "ahead",
+                        plan.arguments.get("ahead").cloned().unwrap_or_default(),
+                    ),
+                    (
+                        "behind",
+                        plan.arguments.get("behind").cloned().unwrap_or_default(),
+                    ),
+                ],
+            ));
+            arguments = plan.arguments;
+            confirmation_count = 1;
         }
         "rebaseUpstream" => {
             let branch = required(request.branch.as_deref(), "branch")?;
@@ -2057,6 +2197,7 @@ fn execute_command(path: &str, request: &CommandRequest) -> Result<OperationResu
     let root = repository_root(path)?;
     let mut arguments = BTreeMap::new();
     let mut recovery_ref = None;
+    let mut summary_key = format!("result.{}", request.command);
 
     let output = match request.command.as_str() {
         "fetch" => {
@@ -2066,6 +2207,54 @@ fn execute_command(path: &str, request: &CommandRequest) -> Result<OperationResu
                 arguments.insert("remote".to_string(), remote.to_string());
             }
             run_git(&root, &args)?
+        }
+        "fetchRebaseUpstream" => {
+            let initial = fetch_rebase_upstream_plan(&root)?;
+            let fetch_output = run_git(&root, &initial.fetch_args)?;
+            let refreshed = fetch_rebase_upstream_plan(&root)?;
+            if refreshed.branch != initial.branch
+                || refreshed.upstream != initial.upstream
+                || refreshed.remote != initial.remote
+                || refreshed.remote_ref != initial.remote_ref
+                || refreshed.head_oid != initial.head_oid
+            {
+                return Err(CoreError::new("error.fetchRebaseStateChanged")
+                    .argument("branch", initial.branch)
+                    .argument(
+                        "upstream",
+                        initial
+                            .arguments
+                            .get("upstream")
+                            .cloned()
+                            .unwrap_or_default(),
+                    ));
+            }
+            arguments = refreshed.arguments;
+            if refreshed.behind == 0 {
+                summary_key = "result.fetchRebaseUpstreamUpToDate".to_string();
+                fetch_output
+            } else {
+                let backup = create_recovery_ref(&root, &refreshed.head_oid)?;
+                recovery_ref = Some(backup.clone());
+                arguments.insert("recovery".to_string(), backup.clone());
+                let rebase_output =
+                    run_git(&root, &refreshed.rebase_args).map_err(|mut error| {
+                        error.details = format!("{}\nRecovery ref: {backup}", error.details);
+                        error
+                    })?;
+                GitOutput {
+                    stdout: [fetch_output.stdout.trim(), rebase_output.stdout.trim()]
+                        .into_iter()
+                        .filter(|value| !value.is_empty())
+                        .collect::<Vec<_>>()
+                        .join("\n"),
+                    stderr: [fetch_output.stderr.trim(), rebase_output.stderr.trim()]
+                        .into_iter()
+                        .filter(|value| !value.is_empty())
+                        .collect::<Vec<_>>()
+                        .join("\n"),
+                }
+            }
         }
         "rebaseUpstream" => {
             let branch = required(request.branch.as_deref(), "branch")?;
@@ -2240,7 +2429,7 @@ fn execute_command(path: &str, request: &CommandRequest) -> Result<OperationResu
         .join("\n");
 
     Ok(OperationResult {
-        summary_key: format!("result.{}", request.command),
+        summary_key,
         arguments,
         details,
         recovery_ref,

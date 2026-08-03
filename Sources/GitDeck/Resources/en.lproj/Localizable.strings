@@ -17,15 +17,19 @@
 "gitIdentity.menu.repository" = "Edit Repository Git Identity…";
 
 "toolbar.open" = "Open";
-"toolbar.refresh" = "Refresh";
 "toolbar.fetch" = "Fetch";
+"toolbar.fetchMenu.tooltip" = "Choose how Fetch works for the current repository.";
+"toolbar.fetchMenu.accessibility" = "Choose Fetch mode";
 "toolbar.push" = "Push";
 "toolbar.newBranch" = "New Branch";
 "toolbar.newWorktree" = "New Worktree";
 "toolbar.language" = "中文";
 "toolbar.open.tooltip" = "Open a local Git repository. Example: choose ~/Projects/my-app.";
-"toolbar.refresh.tooltip" = "Reload branches, worktrees, status, and commits from disk.";
-"toolbar.fetch.tooltip" = "Download remote refs without changing your working files. Example: update origin/main.";
+"toolbar.fetch.fetchOnly.tooltip" = "Current mode: Fetch remote updates only. Download remote refs without changing your working files. Example: update origin/main.";
+"toolbar.fetch.fetchRebase.tooltip" = "Current mode: Fetch, then Rebase the current branch onto its upstream. Only the current branch's upstream is fetched; other remote branches and tags are not updated.";
+"toolbar.fetch.accessibility" = "Fetch, current mode: {mode}";
+"fetchBehavior.fetchOnly" = "Fetch remote updates only";
+"fetchBehavior.fetchRebase" = "Fetch, then Rebase the current branch onto its upstream";
 "toolbar.push.tooltip" = "Push every commit ahead of the current branch's upstream.";
 "toolbar.newBranch.tooltip" = "Create a local branch at HEAD. Example: feature/login.";
 "toolbar.newWorktree.tooltip" = "Create a branch in a separate working directory.";
@@ -111,6 +115,7 @@
 "status.scheduledFetchRunning" = "Running scheduled Fetch for {repository}…";
 "status.scheduledFetchComplete" = "Scheduled Fetch completed for {repository}.";
 "status.scheduledFetchFailed" = "Scheduled Fetch could not update {repository}; existing data was kept.";
+"status.fetchBehaviorSaved" = "The Fetch button for {repository} is now set to “{mode}”.";
 "status.remoteBranchFavoriteAdded" = "Starred {branch}.";
 "status.remoteBranchFavoriteRemoved" = "Removed the star from {branch}.";
 
@@ -168,6 +173,7 @@
 
 "warning.pushState" = "The local branch is ahead by {ahead} and behind by {behind}.";
 "warning.rebaseState" = "The branch is ahead by {ahead} and behind by {behind}. Conflicts can pause the rebase for manual resolution.";
+"warning.fetchRebaseState" = "The cached state is ahead by {ahead} and behind by {behind}; it will be checked again after Fetch. Conflicts can pause the Rebase for manual resolution.";
 "warning.publishedRewrite" = "This rewrites history that may already be published. A later push may require force-with-lease.";
 
 "command.cherryPick.title" = "Cherry-pick";
@@ -212,6 +218,9 @@
 "command.fetch.title" = "Fetch remote";
 "command.fetch.description" = "Download remote refs and prune stale remote-tracking refs without changing working files.";
 "command.fetch.example" = "Refresh origin/main before comparing or rebasing.";
+"command.fetchRebaseUpstream.title" = "Fetch and Rebase onto upstream";
+"command.fetchRebaseUpstream.description" = "Fetch only the remote upstream {upstream} for the current branch {branch}, then replay local commits onto the updated upstream.";
+"command.fetchRebaseUpstream.example" = "Fetch origin/main, then Rebase local main onto the updated origin/main.";
 "command.openWorktree.title" = "Open worktree in Finder";
 "command.openWorktree.description" = "Reveal the selected worktree directory in Finder.";
 "command.openWorktree.example" = "Open the hotfix worktree in a separate Finder window.";
@@ -229,6 +238,8 @@
 "command.deleteRemoteBranch.example" = "Delete a merged feature branch from origin.";
 
 "result.fetch" = "Remote refs updated.";
+"result.fetchRebaseUpstream" = "Fetched {upstream} and rebased {branch} onto the updated upstream.";
+"result.fetchRebaseUpstreamUpToDate" = "Fetched {upstream}; {branch} did not need a Rebase.";
 "result.push" = "Current branch pushed to its upstream.";
 "result.forcePushWithLease" = "Current branch force-pushed with lease.";
 "result.cherryPick" = "Commit {oid} cherry-picked.";
@@ -261,6 +272,9 @@
 "error.invalidRevision" = "Branch or revision {revision} does not exist.";
 "error.unsupportedCommand" = "This demo does not support command {command}.";
 "error.noUpstream" = "The current branch has no upstream. Set an upstream first.";
+"error.currentBranchRequired" = "HEAD is detached. Switch to a local branch first.";
+"error.upstreamNotRemote" = "Upstream {upstream} is not a remote-tracking branch, so it cannot be fetched before rebasing.";
+"error.fetchRebaseStateChanged" = "Fetch completed, but {branch}, {upstream}, or HEAD changed at the same time, so Rebase was not started.";
 "error.rebaseCurrentBranchRequired" = "Branch {branch} is no longer the current branch. Switch to it before rebasing.";
 "error.branchNotBehind" = "Branch {branch} is no longer behind its upstream.";
 "error.noHead" = "This repository has no HEAD commit.";

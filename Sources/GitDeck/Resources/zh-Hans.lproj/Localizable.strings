@@ -17,15 +17,19 @@
 "gitIdentity.menu.repository" = "修改项目 Git 信息…";
 
 "toolbar.open" = "打开";
-"toolbar.refresh" = "刷新";
 "toolbar.fetch" = "获取";
+"toolbar.fetchMenu.tooltip" = "选择当前代码仓的获取方式。";
+"toolbar.fetchMenu.accessibility" = "选择获取方式";
 "toolbar.push" = "推送";
 "toolbar.newBranch" = "新建分支";
 "toolbar.newWorktree" = "新建 Worktree";
 "toolbar.language" = "English";
 "toolbar.open.tooltip" = "打开本地 Git 代码仓。例如：选择 ~/Projects/my-app。";
-"toolbar.refresh.tooltip" = "从磁盘重新读取分支、Worktree、状态和提交记录。";
-"toolbar.fetch.tooltip" = "下载远程引用，不修改工作区文件。例如：更新 origin/main。";
+"toolbar.fetch.fetchOnly.tooltip" = "当前模式：仅获取远程更新。下载远程引用，不修改工作区文件。例如：更新 origin/main。";
+"toolbar.fetch.fetchRebase.tooltip" = "当前模式：获取后 Rebase 当前分支到 upstream。仅获取当前分支的上游，并在确认后 Rebase；其他远程分支和 Tag 不会更新。";
+"toolbar.fetch.accessibility" = "获取，当前模式：{mode}";
+"fetchBehavior.fetchOnly" = "仅获取远程更新";
+"fetchBehavior.fetchRebase" = "获取后 Rebase 当前分支到 upstream";
 "toolbar.push.tooltip" = "把当前分支领先上游的全部提交推送出去。";
 "toolbar.newBranch.tooltip" = "在 HEAD 新建本地分支。例如：feature/login。";
 "toolbar.newWorktree.tooltip" = "在独立目录中创建一个分支工作区。";
@@ -111,6 +115,7 @@
 "status.scheduledFetchRunning" = "正在为 {repository} 执行定时 Fetch…";
 "status.scheduledFetchComplete" = "已完成 {repository} 的定时 Fetch。";
 "status.scheduledFetchFailed" = "定时 Fetch 未能更新 {repository}，已保留现有数据。";
+"status.fetchBehaviorSaved" = "{repository} 的获取按钮已设为“{mode}”。";
 "status.remoteBranchFavoriteAdded" = "已星标 {branch}。";
 "status.remoteBranchFavoriteRemoved" = "已取消 {branch} 的星标。";
 
@@ -168,6 +173,7 @@
 
 "warning.pushState" = "本地分支领先 {ahead} 条提交，落后 {behind} 条提交。";
 "warning.rebaseState" = "该分支领先 {ahead} 条提交、落后 {behind} 条提交；发生冲突时 Rebase 会暂停，需要手动解决。";
+"warning.fetchRebaseState" = "当前缓存状态为领先 {ahead} 条、落后 {behind} 条；Fetch 后会重新检查。发生冲突时 Rebase 会暂停，需要手动解决。";
 "warning.publishedRewrite" = "这会改写可能已经发布的历史，之后推送可能需要使用 force-with-lease。";
 
 "command.cherryPick.title" = "Cherry-pick";
@@ -212,6 +218,9 @@
 "command.fetch.title" = "获取远程更新";
 "command.fetch.description" = "下载远程引用并清理失效的远程跟踪引用，不修改工作区文件。";
 "command.fetch.example" = "比较或 Rebase 前先更新 origin/main。";
+"command.fetchRebaseUpstream.title" = "获取并 Rebase 到 upstream";
+"command.fetchRebaseUpstream.description" = "只获取当前分支 {branch} 的远程 upstream {upstream}，然后把本地提交重放到更新后的 upstream 之上。";
+"command.fetchRebaseUpstream.example" = "获取 origin/main，再把本地 main Rebase 到更新后的 origin/main。";
 "command.openWorktree.title" = "在 Finder 中打开 Worktree";
 "command.openWorktree.description" = "在 Finder 中显示所选 Worktree 目录。";
 "command.openWorktree.example" = "在独立 Finder 窗口中打开 hotfix 工作区。";
@@ -229,6 +238,8 @@
 "command.deleteRemoteBranch.example" = "从 origin 删除已经合并的功能分支。";
 
 "result.fetch" = "远程引用已更新。";
+"result.fetchRebaseUpstream" = "已获取 {upstream}，并将 {branch} Rebase 到最新 upstream。";
+"result.fetchRebaseUpstreamUpToDate" = "已获取 {upstream}；{branch} 无需 Rebase。";
 "result.push" = "当前分支已推送到上游。";
 "result.forcePushWithLease" = "当前分支已使用 lease 强制推送。";
 "result.cherryPick" = "已 Cherry-pick 提交 {oid}。";
@@ -261,6 +272,9 @@
 "error.invalidRevision" = "分支或版本 {revision} 不存在。";
 "error.unsupportedCommand" = "演示版不支持命令 {command}。";
 "error.noUpstream" = "当前分支没有上游，请先设置上游分支。";
+"error.currentBranchRequired" = "当前处于 detached HEAD，请先切换到本地分支。";
+"error.upstreamNotRemote" = "上游 {upstream} 不是远程跟踪分支，不能先 Fetch 再 Rebase。";
+"error.fetchRebaseStateChanged" = "Fetch 已完成，但 {branch}、{upstream} 或 HEAD 同时发生了变化，因此没有开始 Rebase。";
 "error.rebaseCurrentBranchRequired" = "分支 {branch} 已不再是当前分支，请切换后再执行 Rebase。";
 "error.branchNotBehind" = "分支 {branch} 已不再落后于上游。";
 "error.noHead" = "这个代码仓还没有 HEAD 提交。";

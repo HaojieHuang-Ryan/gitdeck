@@ -114,6 +114,7 @@
 - 先运行最相关的快速验证，再执行 `./scripts/gitdeck-dev verify`，由唯一入口根据相对 `origin/main` 的实际 diff 扩大验证范围；不得把“命令能运行”当作功能已验证。
 - Rust diff 必须由 `verify` 执行 fmt check、Clippy `-D warnings` 和测试；Swift、FFI、构建脚本、依赖、资源或跨层契约 diff 必须由 `verify` 执行完整 release 构建和应用 smoke check。
 - 需要单独构建产物时使用 `./scripts/gitdeck-dev build release`；本地迭代和人工 UI 检查使用 `./scripts/gitdeck-dev demo`。构建默认限制为 4 个并发 job，多 worktree 构建由仓库级锁串行化。
+- 本机人工 Demo 测试使用主 checkout 根目录下的 `git-test-environment/` 仓库；从任务 worktree 启动时先通过 `git worktree list` 定位主 checkout，不得写死机器绝对路径。该仓库不用于自动化 Git 写操作，自动化验证仍使用 `mktemp -d` 创建一次性仓库。
 - Git 写操作使用 `mktemp -d` 创建一次性仓库，覆盖成功、失败、工作区非干净和恢复路径；验证后删除临时仓库。
 - UI 改动至少核对 loading、error、empty、禁用态、长文本、键盘操作、Tooltip、VoiceOver 标签以及中英文显示。
 - 自动化验证不得发送鼠标或键盘事件、通过辅助功能控制用户桌面、激活前台应用或移动用户窗口；应用 smoke 必须使用 `scripts/gitdeck-dev` 提供的无窗口后台模式。确需人工前台 UI 检查时先取得用户明确授权，否则将其列为未验证项。
