@@ -16,6 +16,14 @@ private enum RemoteBranchFavoritesDefaults {
     static let repositoriesKey = "GitDeck.RemoteBranchFavorites.ByRepository"
 }
 
+private enum MainSplitLayout {
+    static let minimumSidebarWidth: CGFloat = 180
+    static let minimumCommitListWidth: CGFloat = 400
+    static let minimumInspectorWidth: CGFloat = 180
+    static let preferredSidebarWidth: CGFloat = 250
+    static let preferredInspectorWidth: CGFloat = 410
+}
+
 private struct SidebarViewState {
     let expandedNodeIDs: Set<String>
     let scrollOriginY: CGFloat
@@ -108,6 +116,7 @@ final class MainWindowController: NSWindowController {
     private weak var inspectorPane: NSView?
     private var displayedCommitDetail: CommitDetail?
     private var inspectorUsesCompactLayout = false
+    private var inspectorLayoutUpdateGeneration = 0
 
     private let summaryColumn = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("summary"))
     private let authorColumn = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("author"))
@@ -191,8 +200,21 @@ final class MainWindowController: NSWindowController {
         }
 
         DispatchQueue.main.async {
-            splitView.setPosition(250, ofDividerAt: 0)
-            splitView.setPosition(max(720, splitView.bounds.width - 410), ofDividerAt: 1)
+            let minimumInspectorDividerPosition = splitView.bounds.minX
+                + MainSplitLayout.preferredSidebarWidth
+                + splitView.dividerThickness
+                + MainSplitLayout.minimumCommitListWidth
+            splitView.setPosition(
+                max(
+                    minimumInspectorDividerPosition,
+                    splitView.bounds.maxX - MainSplitLayout.preferredInspectorWidth
+                ),
+                ofDividerAt: 1
+            )
+            splitView.setPosition(
+                splitView.bounds.minX + MainSplitLayout.preferredSidebarWidth,
+                ofDividerAt: 0
+            )
         }
     }
 
@@ -471,9 +493,6 @@ final class MainWindowController: NSWindowController {
         splitView.addArrangedSubview(sidebar)
         splitView.addArrangedSubview(commits)
         splitView.addArrangedSubview(inspector)
-        let sidePaneHoldingPriority = NSLayoutConstraint.Priority(rawValue: 300)
-        splitView.setHoldingPriority(sidePaneHoldingPriority, forSubviewAt: 0)
-        splitView.setHoldingPriority(sidePaneHoldingPriority, forSubviewAt: 2)
         return splitView
     }
 
@@ -488,7 +507,7 @@ final class MainWindowController: NSWindowController {
         sidebarOutline.addTableColumn(column)
         sidebarOutline.outlineTableColumn = column
         sidebarOutline.headerView = nil
-        sidebarOutline.rowHeight = 25
+        sidebarOutline.rowHeight = 30
         sidebarOutline.indentationPerLevel = 12
         sidebarOutline.dataSource = self
         sidebarOutline.delegate = self
@@ -2690,6 +2709,60 @@ final class MainWindowController: NSWindowController {
 extension MainWindowController: NSSplitViewDelegate {
     func splitView(
         _ splitView: NSSplitView,
+        resizeSubviewsWithOldSize _: NSSize
+    ) {
+        guard splitView.isVertical,
+              splitView.arrangedSubviews.count == 3 else {
+            splitView.adjustSubviews()
+            return
+        }
+
+        let minimumWidths = [
+            MainSplitLayout.minimumSidebarWidth,
+            MainSplitLayout.minimumCommitListWidth,
+            MainSplitLayout.minimumInspectorWidth
+        ]
+        let dividerWidth = splitView.dividerThickness
+        let availableWidth = splitView.bounds.width - dividerWidth * 2
+        guard availableWidth >= minimumWidths.reduce(0, +) else {
+            splitView.adjustSubviews()
+            return
+        }
+
+        var widths = zip(splitView.arrangedSubviews, minimumWidths).map { view, minimumWidth in
+            max(view.frame.width, minimumWidth)
+        }
+        let currentWidth = widths.reduce(0, +)
+        if currentWidth > availableWidth {
+            let minimumWidth = minimumWidths.reduce(0, +)
+            let currentExcess = currentWidth - minimumWidth
+            let retainedExcessFraction = (availableWidth - minimumWidth) / currentExcess
+            for index in widths.indices {
+                widths[index] = minimumWidths[index]
+                    + (widths[index] - minimumWidths[index]) * retainedExcessFraction
+            }
+        } else if currentWidth < availableWidth {
+            let growthFactor = availableWidth / currentWidth
+            widths = widths.map { $0 * growthFactor }
+        }
+
+        var originX = splitView.bounds.minX
+        for (index, view) in splitView.arrangedSubviews.enumerated() {
+            let width = index == splitView.arrangedSubviews.count - 1
+                ? splitView.bounds.maxX - originX
+                : widths[index]
+            view.frame = NSRect(
+                x: originX,
+                y: splitView.bounds.minY,
+                width: width,
+                height: splitView.bounds.height
+            )
+            originX += width + dividerWidth
+        }
+    }
+
+    func splitView(
+        _ splitView: NSSplitView,
         effectiveRect proposedEffectiveRect: NSRect,
         forDrawnRect drawnRect: NSRect,
         ofDividerAt dividerIndex: Int
@@ -2711,13 +2784,20 @@ extension MainWindowController: NSSplitViewDelegate {
         switch dividerIndex {
         case 0:
             return min(
-                max(proposedPosition, 180),
-                centerPane.frame.maxX - splitView.dividerThickness - 400
+                max(proposedPosition, MainSplitLayout.minimumSidebarWidth),
+                centerPane.frame.maxX
+                    - splitView.dividerThickness
+                    - MainSplitLayout.minimumCommitListWidth
             )
         case 1:
             return min(
-                max(proposedPosition, centerPane.frame.minX + 400),
-                splitView.bounds.maxX - splitView.dividerThickness - 180
+                max(
+                    proposedPosition,
+                    centerPane.frame.minX + MainSplitLayout.minimumCommitListWidth
+                ),
+                splitView.bounds.maxX
+                    - splitView.dividerThickness
+                    - MainSplitLayout.minimumInspectorWidth
             )
         default:
             return proposedPosition
@@ -2725,14 +2805,23 @@ extension MainWindowController: NSSplitViewDelegate {
     }
 
     func splitViewDidResizeSubviews(_ notification: Notification) {
+        inspectorLayoutUpdateGeneration += 1
+        let updateGeneration = inspectorLayoutUpdateGeneration
         guard let splitView = notification.object as? NSSplitView,
-              splitView.arrangedSubviews.count == 3,
-              let detail = displayedCommitDetail else {
-            return
-        }
+              splitView.arrangedSubviews.count == 3 else { return }
         let usesCompactLayout = splitView.arrangedSubviews[2].bounds.width < 380
         guard usesCompactLayout != inspectorUsesCompactLayout else { return }
-        renderInspectorDetail(detail)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) { [weak self, weak splitView] in
+            guard let self,
+                  let splitView,
+                  updateGeneration == self.inspectorLayoutUpdateGeneration,
+                  let detail = self.displayedCommitDetail else {
+                return
+            }
+            let usesCompactLayout = splitView.arrangedSubviews[2].bounds.width < 380
+            guard usesCompactLayout != self.inspectorUsesCompactLayout else { return }
+            self.renderInspectorDetail(detail)
+        }
     }
 }
 
@@ -2878,7 +2967,9 @@ extension MainWindowController: NSOutlineViewDataSource, NSOutlineViewDelegate {
             cell = NSTableCellView()
             cell.identifier = identifier
             let field = NSTextField(labelWithString: "")
+            field.maximumNumberOfLines = 1
             field.lineBreakMode = .byTruncatingMiddle
+            field.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
             field.translatesAutoresizingMaskIntoConstraints = false
             cell.textField = field
             cell.addSubview(field)
@@ -2965,11 +3056,14 @@ extension MainWindowController: NSOutlineViewDataSource, NSOutlineViewDelegate {
     }
 
     private func sidebarTitle(for node: SidebarNode) -> NSAttributedString {
+        let paragraphStyle = NSMutableParagraphStyle()
+        paragraphStyle.lineBreakMode = .byTruncatingMiddle
         let title = NSMutableAttributedString(
             string: node.title,
             attributes: [
                 .font: NSFont.systemFont(ofSize: 12),
-                .foregroundColor: NSColor.labelColor
+                .foregroundColor: NSColor.labelColor,
+                .paragraphStyle: paragraphStyle
             ]
         )
         let tracking = sidebarTracking(for: node)
