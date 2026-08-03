@@ -5,13 +5,14 @@
 "menu.openRepository" = "Open Repository…";
 "menu.edit" = "Edit";
 "menu.copy" = "Copy";
+"menu.scheduledFetchSettings" = "Scheduled Fetch Settings for {repository}…";
 "menu.quit" = "Quit GitDeck";
 
 "tabs.add.tooltip" = "Open another Git repository in a new tab. Example: add ~/Projects/api beside ~/Projects/web.";
 "tabs.close.accessibility" = "Close repository tab";
 
-"gitIdentity.button.tooltip" = "Edit the global or current repository Git name and email.";
-"gitIdentity.button.accessibility" = "Git identity settings";
+"gitIdentity.button.tooltip" = "Open Git identity and scheduled Fetch settings for the current repository.";
+"gitIdentity.button.accessibility" = "Git identity and repository Fetch settings";
 "gitIdentity.menu.global" = "Edit Global Git Identity…";
 "gitIdentity.menu.repository" = "Edit Repository Git Identity…";
 
@@ -39,13 +40,31 @@
 "sidebar.empty" = "No items";
 "sidebar.current" = "Current";
 "sidebar.upstream" = "Upstream: {upstream}";
+"sidebar.ahead" = "Ahead: {count}";
+"sidebar.behind" = "Behind: {count}";
 "sidebar.branchPreview.tooltip" = "Double-click to preview this branch's commits only. To check it out, right-click and choose “Switch to branch”.";
+"sidebar.favorite.add" = "Star Remote Branch";
+"sidebar.favorite.remove" = "Remove Star";
+"sidebar.favorite.tooltip" = "Starred remote branch";
+"sidebar.favorite.accessibility" = "Starred";
+
+"settings.scheduledFetch.title" = "Scheduled Fetch — {repository}";
+"settings.scheduledFetch.description" = "Configure automatic Fetch for {repository}. Its enabled state and minute interval are stored separately from other repository tabs.";
+"settings.scheduledFetch.enabled" = "Enable scheduled Fetch";
+"settings.scheduledFetch.interval" = "Fetch every";
+"settings.scheduledFetch.interval.accessibility" = "Scheduled Fetch interval in minutes";
+"settings.scheduledFetch.minutes" = "minutes";
+"settings.scheduledFetch.next" = "Next Fetch:";
+"settings.scheduledFetch.notScheduled" = "Not scheduled";
+"settings.scheduledFetch.invalidInterval" = "Enter a whole number of minutes greater than zero.";
 
 "table.summary" = "Commit";
 "table.author" = "Author";
 "table.date" = "Commit time";
 "table.hash" = "Hash";
 "table.refs" = "Refs";
+"table.commit.ahead" = "Ahead of upstream";
+"table.commit.behind" = "Behind upstream";
 
 "inspector.title" = "Commit details";
 "inspector.selectCommit" = "Select a commit to inspect its metadata and changed-file summary.";
@@ -87,6 +106,13 @@
 "status.savingGitIdentity" = "Saving Git identity…";
 "status.globalGitIdentitySaved" = "Global Git identity saved.";
 "status.repositoryGitIdentitySaved" = "Repository Git identity saved.";
+"status.scheduledFetchEnabled" = "Scheduled Fetch enabled for {repository}. Next Fetch: {date}";
+"status.scheduledFetchDisabled" = "Scheduled Fetch disabled for {repository}.";
+"status.scheduledFetchRunning" = "Running scheduled Fetch for {repository}…";
+"status.scheduledFetchComplete" = "Scheduled Fetch completed for {repository}.";
+"status.scheduledFetchFailed" = "Scheduled Fetch could not update {repository}; existing data was kept.";
+"status.remoteBranchFavoriteAdded" = "Starred {branch}.";
+"status.remoteBranchFavoriteRemoved" = "Removed the star from {branch}.";
 
 "dialog.openRepository.title" = "Open Git Repository";
 "dialog.choose" = "Choose";
@@ -124,7 +150,11 @@
 "disabled.cleanWorktreeRequired" = "Commit or stash working-tree changes before rewriting history.";
 "disabled.currentHead" = "The current HEAD is already part of this branch.";
 "disabled.currentBranch" = "This branch is already checked out.";
+"disabled.branchCheckedOutInWorktree" = "This branch is checked out in another Worktree.";
 "disabled.currentBranchRequired" = "Switch to this branch before pushing it.";
+"disabled.rebaseCurrentBranchRequired" = "Switch to this branch before rebasing it.";
+"disabled.noUpstream" = "Set an upstream before rebasing this branch.";
+"disabled.branchNotBehind" = "This branch is not behind its upstream.";
 "disabled.branchAlreadyCheckedOut" = "The current branch is already checked out in this worktree.";
 "disabled.remoteHead" = "The remote HEAD pointer cannot be tracked as a local branch.";
 "disabled.multipleCommitsRequired" = "Select at least two commits to squash.";
@@ -137,6 +167,7 @@
 "disabled.dirtyWorktree" = "Commit, stash, or discard this worktree's changes before deleting it.";
 
 "warning.pushState" = "The local branch is ahead by {ahead} and behind by {behind}.";
+"warning.rebaseState" = "The branch is ahead by {ahead} and behind by {behind}. Conflicts can pause the rebase for manual resolution.";
 "warning.publishedRewrite" = "This rewrites history that may already be published. A later push may require force-with-lease.";
 
 "command.cherryPick.title" = "Cherry-pick";
@@ -166,6 +197,9 @@
 "command.setUpstream.title" = "Set upstream…";
 "command.setUpstream.description" = "Choose the remote-tracking branch used by default pull and push.";
 "command.setUpstream.example" = "Make local main track origin/main.";
+"command.rebaseUpstream.title" = "Rebase onto upstream…";
+"command.rebaseUpstream.description" = "Move {branch} onto {upstream}, replaying its {ahead} local commits after the {behind} upstream commits it lacks.";
+"command.rebaseUpstream.example" = "Update local main from origin/main while keeping local commits on top.";
 "command.push.title" = "Push to upstream…";
 "command.push.description" = "Update the upstream ref with every commit reachable from the local branch that it lacks.";
 "command.push.example" = "Push six commits from main to origin/main.";
@@ -184,6 +218,9 @@
 "command.deleteWorktree.title" = "Delete worktree…";
 "command.deleteWorktree.description" = "Remove the registered worktree at {path} and delete its directory.";
 "command.deleteWorktree.example" = "Remove a clean, finished hotfix worktree after its branch is merged.";
+"command.deleteLocalBranch.title" = "Delete local branch…";
+"command.deleteLocalBranch.description" = "Delete local branch {name}; Git refuses if it is not fully merged.";
+"command.deleteLocalBranch.example" = "Delete a fully merged local feature branch while keeping its remote branch.";
 "command.deleteTag.title" = "Delete tag…";
 "command.deleteTag.description" = "Delete the local tag {name} from this repository.";
 "command.deleteTag.example" = "Remove an incorrectly named local release tag.";
@@ -201,10 +238,12 @@
 "result.createWorktreeForBranch" = "Worktree for {branch} created at {path}.";
 "result.switchBranch" = "Switched to {branch}.";
 "result.setUpstream" = "{branch} now tracks {upstream}.";
+"result.rebaseUpstream" = "{branch} was rebased onto {upstream}.";
 "result.trackRemoteBranch" = "Local branch {name} now tracks {upstream}.";
 "result.removeLatestKeepChanges" = "Latest commit removed; its changes remain in the working tree.";
 "result.squashSelected" = "{count} selected commits were combined.";
 "result.deleteWorktree" = "Worktree at {path} was deleted.";
+"result.deleteLocalBranch" = "Local branch {name} was deleted.";
 "result.deleteTag" = "Local tag {name} was deleted.";
 "result.deleteRemoteBranch" = "Remote branch {remote}/{branch} was deleted.";
 
@@ -222,6 +261,8 @@
 "error.invalidRevision" = "Branch or revision {revision} does not exist.";
 "error.unsupportedCommand" = "This demo does not support command {command}.";
 "error.noUpstream" = "The current branch has no upstream. Set an upstream first.";
+"error.rebaseCurrentBranchRequired" = "Branch {branch} is no longer the current branch. Switch to it before rebasing.";
+"error.branchNotBehind" = "Branch {branch} is no longer behind its upstream.";
 "error.noHead" = "This repository has no HEAD commit.";
 "error.latestCommitOnly" = "Select the latest commit before rewriting history.";
 "error.parentRequired" = "Commit {oid} has no parent.";
@@ -234,6 +275,8 @@
 "error.referenceNotFound" = "Git reference {name} no longer exists.";
 "error.worktreeNotFound" = "Worktree {path} is no longer registered.";
 "error.currentWorktree" = "The current worktree cannot be deleted.";
+"error.currentBranch" = "The current branch cannot be deleted.";
+"error.branchCheckedOutInWorktree" = "Branch {name} is checked out in another Worktree.";
 "error.lockedWorktree" = "Worktree {path} is locked.";
 "error.prunableWorktree" = "Worktree {path} is missing and must be pruned with Git.";
 "error.dirtyWorktree" = "Worktree {path} contains changes and cannot be deleted.";

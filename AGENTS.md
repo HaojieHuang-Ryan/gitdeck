@@ -116,6 +116,7 @@
 - 需要单独构建产物时使用 `./scripts/gitdeck-dev build release`；本地迭代和人工 UI 检查使用 `./scripts/gitdeck-dev demo`。构建默认限制为 4 个并发 job，多 worktree 构建由仓库级锁串行化。
 - Git 写操作使用 `mktemp -d` 创建一次性仓库，覆盖成功、失败、工作区非干净和恢复路径；验证后删除临时仓库。
 - UI 改动至少核对 loading、error、empty、禁用态、长文本、键盘操作、Tooltip、VoiceOver 标签以及中英文显示。
+- 自动化验证不得发送鼠标或键盘事件、通过辅助功能控制用户桌面、激活前台应用或移动用户窗口；应用 smoke 必须使用 `scripts/gitdeck-dev` 提供的无窗口后台模式。确需人工前台 UI 检查时先取得用户明确授权，否则将其列为未验证项。
 - 可以运行和保留仓库已有测试。不得提交新增或修改的测试用例；为验证临时创建的测试和 fixture 必须在任务完成前删除。
 - 完成前检查 worktree 状态，确认没有生成物、临时文件、secret 或范围外修改。
 

@@ -127,6 +127,15 @@ struct CommitSummary {
     summary: String,
     decorations: String,
     is_head: bool,
+    upstream_status: CommitUpstreamStatus,
+}
+
+#[derive(Clone, Copy, Serialize)]
+#[serde(rename_all = "camelCase")]
+enum CommitUpstreamStatus {
+    Shared,
+    Ahead,
+    Behind,
 }
 
 #[derive(Serialize)]
@@ -136,6 +145,8 @@ struct ReferenceSummary {
     name: String,
     oid: String,
     upstream: Option<String>,
+    ahead: usize,
+    behind: usize,
     kind: String,
     is_current: bool,
 }
@@ -146,6 +157,9 @@ struct WorktreeSummary {
     path: String,
     head_oid: Option<String>,
     branch: Option<String>,
+    upstream: Option<String>,
+    ahead: usize,
+    behind: usize,
     is_current: bool,
     is_locked: bool,
     is_prunable: bool,
@@ -279,6 +293,22 @@ struct SquashPlan {
     commit_args: Vec<String>,
     head_oid: String,
     published: bool,
+}
+
+struct RebaseUpstreamState {
+    branch: String,
+    upstream: Option<String>,
+    ahead: usize,
+    behind: usize,
+    head_oid: String,
+    is_current: bool,
+    is_clean: bool,
+}
+
+struct RebaseUpstreamPlan {
+    arguments: BTreeMap<String, String>,
+    command_args: Vec<String>,
+    head_oid: String,
 }
 
 struct GitOutput {
@@ -547,10 +577,32 @@ fn repository_snapshot(path: &str, commit_limit: u32) -> Result<RepositorySnapsh
     let (ahead, behind) = ahead_behind(&root, upstream.as_deref());
 
     let commits = if let Some(head) = head_oid.as_deref() {
-        load_commits(&root, head, commit_limit.clamp(1, 5_000), head)?
+        load_commits(
+            &root,
+            head,
+            upstream.as_deref(),
+            commit_limit.clamp(1, 5_000),
+            head,
+        )?
     } else {
         Vec::new()
     };
+    let references = load_references(&root)?;
+    let mut worktrees = load_worktrees(&root)?;
+    for worktree in &mut worktrees {
+        let Some(branch) = worktree.branch.as_deref() else {
+            continue;
+        };
+        let Some(reference) = references
+            .iter()
+            .find(|reference| reference.kind == "local" && reference.name == branch)
+        else {
+            continue;
+        };
+        worktree.upstream = reference.upstream.clone();
+        worktree.ahead = reference.ahead;
+        worktree.behind = reference.behind;
+    }
 
     Ok(RepositorySnapshot {
         root: root.to_string_lossy().into_owned(),
@@ -561,8 +613,8 @@ fn repository_snapshot(path: &str, commit_limit: u32) -> Result<RepositorySnapsh
         behind,
         is_clean: is_clean(&root),
         commits,
-        references: load_references(&root)?,
-        worktrees: load_worktrees(&root)?,
+        references,
+        worktrees,
     })
 }
 
@@ -594,14 +646,77 @@ fn commit_history(
         ],
     )
     .unwrap_or_default();
-    load_commits(&root, &resolved, commit_limit.clamp(1, 5_000), &head_oid)
+    let (history_revision, upstream) = history_comparison(&root, revision, &resolved)?;
+    load_commits(
+        &root,
+        &history_revision,
+        upstream.as_deref(),
+        commit_limit.clamp(1, 5_000),
+        &head_oid,
+    )
+}
+
+fn history_comparison(
+    root: &Path,
+    revision: &str,
+    resolved: &str,
+) -> Result<(String, Option<String>), CoreError> {
+    if let Some(upstream) = reference_upstream(root, revision) {
+        return Ok((resolved.to_string(), Some(upstream)));
+    }
+
+    let references = load_references(root)?;
+    let Some(remote) = references.iter().find(|reference| {
+        reference.kind == "remote"
+            && (reference.full_name == revision || reference.name == revision)
+    }) else {
+        return Ok((resolved.to_string(), None));
+    };
+    let tracks_remote = |reference: &&ReferenceSummary| {
+        reference.kind == "local" && reference.upstream.as_deref() == Some(remote.name.as_str())
+    };
+    let remote_branch = remote.name.split_once('/').map(|(_, branch)| branch);
+    let local = references
+        .iter()
+        .filter(tracks_remote)
+        .find(|reference| reference.is_current)
+        .or_else(|| {
+            references
+                .iter()
+                .filter(tracks_remote)
+                .find(|reference| Some(reference.name.as_str()) == remote_branch)
+        })
+        .or_else(|| references.iter().find(tracks_remote));
+
+    Ok(local
+        .map(|local| (local.oid.clone(), Some(resolved.to_string())))
+        .unwrap_or_else(|| (resolved.to_string(), None)))
+}
+
+fn reference_upstream(root: &Path, revision: &str) -> Option<String> {
+    let branch = revision.strip_prefix("refs/heads/").unwrap_or(revision);
+    let upstream_expression = format!("{branch}@{{upstream}}");
+    try_git(
+        root,
+        &[
+            "rev-parse".to_string(),
+            "--abbrev-ref".to_string(),
+            "--symbolic-full-name".to_string(),
+            upstream_expression,
+        ],
+    )
+    .filter(|value| !value.is_empty())
 }
 
 fn ahead_behind(root: &Path, upstream: Option<&str>) -> (usize, usize) {
+    reference_ahead_behind(root, "HEAD", upstream)
+}
+
+fn reference_ahead_behind(root: &Path, reference: &str, upstream: Option<&str>) -> (usize, usize) {
     let Some(upstream) = upstream else {
         return (0, 0);
     };
-    let range = format!("{upstream}...HEAD");
+    let range = format!("{upstream}...{reference}");
     let output = try_git(
         root,
         &[
@@ -629,22 +744,24 @@ fn ahead_behind(root: &Path, upstream: Option<&str>) -> (usize, usize) {
 fn load_commits(
     root: &Path,
     revision: &str,
+    upstream: Option<&str>,
     limit: u32,
     head_oid: &str,
 ) -> Result<Vec<CommitSummary>, CoreError> {
     let format = "%H%x00%h%x00%an%x00%aI%x00%cI%x00%s%x00%D%x1e";
-    let output = run_git(
-        root,
-        &[
-            "log".to_string(),
-            revision.to_string(),
-            "--date-order".to_string(),
-            format!("--max-count={limit}"),
-            "--decorate=short".to_string(),
-            format!("--format={format}"),
-        ],
-    )?
-    .stdout;
+    let upstream_statuses =
+        upstream.and_then(|upstream| load_upstream_statuses(root, revision, upstream, limit));
+    let mut arguments = vec!["log".to_string(), revision.to_string()];
+    if let (Some(upstream), Some(_)) = (upstream, upstream_statuses.as_ref()) {
+        arguments.push(upstream.to_string());
+    }
+    arguments.extend([
+        "--date-order".to_string(),
+        format!("--max-count={limit}"),
+        "--decorate=short".to_string(),
+        format!("--format={format}"),
+    ]);
+    let output = run_git(root, &arguments)?.stdout;
 
     let mut commits = Vec::new();
     for record in output.split('\x1e') {
@@ -665,13 +782,46 @@ fn load_commits(
             summary: fields[5].to_string(),
             decorations: fields[6].trim().to_string(),
             is_head: fields[0] == head_oid,
+            upstream_status: upstream_statuses
+                .as_ref()
+                .and_then(|statuses| statuses.get(fields[0]))
+                .copied()
+                .unwrap_or(CommitUpstreamStatus::Shared),
         });
     }
     Ok(commits)
 }
 
+fn load_upstream_statuses(
+    root: &Path,
+    revision: &str,
+    upstream: &str,
+    limit: u32,
+) -> Option<BTreeMap<String, CommitUpstreamStatus>> {
+    let range = format!("{upstream}...{revision}");
+    let output = try_git(
+        root,
+        &[
+            "rev-list".to_string(),
+            "--left-right".to_string(),
+            "--date-order".to_string(),
+            format!("--max-count={limit}"),
+            range,
+        ],
+    )?;
+    let mut statuses = BTreeMap::new();
+    for line in output.lines() {
+        if let Some(oid) = line.strip_prefix('<') {
+            statuses.insert(oid.to_string(), CommitUpstreamStatus::Behind);
+        } else if let Some(oid) = line.strip_prefix('>') {
+            statuses.insert(oid.to_string(), CommitUpstreamStatus::Ahead);
+        }
+    }
+    Some(statuses)
+}
+
 fn load_references(root: &Path) -> Result<Vec<ReferenceSummary>, CoreError> {
-    let format = "%(refname)%00%(refname:short)%00%(objectname)%00%(upstream:short)%00%(HEAD)";
+    let format = "%(refname)%00%(refname:short)%00%(objectname)%00%(upstream:short)%00%(upstream:track)%00%(HEAD)";
     let output = run_git(
         root,
         &[
@@ -688,7 +838,7 @@ fn load_references(root: &Path) -> Result<Vec<ReferenceSummary>, CoreError> {
     let mut references = Vec::new();
     for line in output.lines() {
         let fields: Vec<&str> = line.split('\0').collect();
-        if fields.len() < 5 {
+        if fields.len() < 6 {
             continue;
         }
         let kind = if fields[0].starts_with("refs/heads/") {
@@ -698,16 +848,42 @@ fn load_references(root: &Path) -> Result<Vec<ReferenceSummary>, CoreError> {
         } else {
             "tag"
         };
+        let (ahead, behind) = if kind == "local" {
+            parse_tracking_counts(fields[4])
+        } else {
+            (0, 0)
+        };
         references.push(ReferenceSummary {
             full_name: fields[0].to_string(),
             name: fields[1].to_string(),
             oid: fields[2].to_string(),
             upstream: (!fields[3].is_empty()).then(|| fields[3].to_string()),
+            ahead,
+            behind,
             kind: kind.to_string(),
-            is_current: fields[4].trim() == "*",
+            is_current: fields[5].trim() == "*",
         });
     }
     Ok(references)
+}
+
+fn parse_tracking_counts(value: &str) -> (usize, usize) {
+    let mut ahead = 0;
+    let mut behind = 0;
+    for component in value
+        .trim()
+        .trim_start_matches('[')
+        .trim_end_matches(']')
+        .split(',')
+        .map(str::trim)
+    {
+        if let Some(count) = component.strip_prefix("ahead ") {
+            ahead = count.parse().unwrap_or(0);
+        } else if let Some(count) = component.strip_prefix("behind ") {
+            behind = count.parse().unwrap_or(0);
+        }
+    }
+    (ahead, behind)
 }
 
 fn load_worktrees(root: &Path) -> Result<Vec<WorktreeSummary>, CoreError> {
@@ -753,6 +929,9 @@ fn load_worktrees(root: &Path) -> Result<Vec<WorktreeSummary>, CoreError> {
                 path,
                 head_oid,
                 branch,
+                upstream: None,
+                ahead: 0,
+                behind: 0,
                 is_current: canonical == canonical_root,
                 is_locked,
                 is_prunable,
@@ -1001,6 +1180,22 @@ impl SquashSelectionIssue {
     }
 }
 
+impl RebaseUpstreamState {
+    fn disabled_reason(&self) -> Option<&'static str> {
+        if !self.is_current {
+            Some("disabled.rebaseCurrentBranchRequired")
+        } else if self.upstream.is_none() {
+            Some("disabled.noUpstream")
+        } else if self.behind == 0 {
+            Some("disabled.branchNotBehind")
+        } else if !self.is_clean {
+            Some("disabled.cleanWorktreeRequired")
+        } else {
+            None
+        }
+    }
+}
+
 fn resolve_commit_oid(root: &Path, oid: &str) -> Result<String, CoreError> {
     validate_oid(root, oid)?;
     try_git(
@@ -1214,6 +1409,124 @@ fn worktree_deletion_plan(root: &Path, path: &str) -> Result<DeletionPlan, CoreE
     })
 }
 
+fn normalized_local_branch_name(root: &Path, name: &str) -> Result<(String, String), CoreError> {
+    let full_name = if name.starts_with("refs/heads/") {
+        name.to_string()
+    } else {
+        format!("refs/heads/{name}")
+    };
+    if !git_succeeds(root, &["check-ref-format".to_string(), full_name.clone()]) {
+        return Err(CoreError::new("error.invalidBranchName").argument("name", name));
+    }
+    let short_name = full_name
+        .strip_prefix("refs/heads/")
+        .unwrap_or(&full_name)
+        .to_string();
+    Ok((full_name, short_name))
+}
+
+fn inspect_rebase_upstream(root: &Path, name: &str) -> Result<RebaseUpstreamState, CoreError> {
+    let (full_name, branch) = normalized_local_branch_name(root, name)?;
+    let head_oid = resolve_ref_oid(root, &full_name)?;
+    let current_branch = try_git(
+        root,
+        &[
+            "symbolic-ref".to_string(),
+            "--quiet".to_string(),
+            "--short".to_string(),
+            "HEAD".to_string(),
+        ],
+    );
+    let upstream = reference_upstream(root, &full_name);
+    let (ahead, behind) = reference_ahead_behind(root, &full_name, upstream.as_deref());
+    Ok(RebaseUpstreamState {
+        branch: branch.clone(),
+        upstream,
+        ahead,
+        behind,
+        head_oid,
+        is_current: current_branch.as_deref() == Some(branch.as_str()),
+        is_clean: is_clean(root),
+    })
+}
+
+fn rebase_upstream_plan(root: &Path, name: &str) -> Result<RebaseUpstreamPlan, CoreError> {
+    let state = inspect_rebase_upstream(root, name)?;
+    if !state.is_current {
+        return Err(
+            CoreError::new("error.rebaseCurrentBranchRequired").argument("branch", state.branch)
+        );
+    }
+    let upstream = state
+        .upstream
+        .ok_or_else(|| CoreError::new("error.noUpstream"))?;
+    if state.behind == 0 {
+        return Err(CoreError::new("error.branchNotBehind").argument("branch", state.branch));
+    }
+    if !state.is_clean {
+        return Err(CoreError::new("error.cleanWorktreeRequired"));
+    }
+
+    let mut arguments = BTreeMap::new();
+    arguments.insert("branch".to_string(), state.branch);
+    arguments.insert("upstream".to_string(), upstream.clone());
+    arguments.insert("ahead".to_string(), state.ahead.to_string());
+    arguments.insert("behind".to_string(), state.behind.to_string());
+    Ok(RebaseUpstreamPlan {
+        arguments,
+        command_args: vec!["rebase".to_string(), upstream],
+        head_oid: state.head_oid,
+    })
+}
+
+fn local_branch_deletion_issue(root: &Path, name: &str) -> Result<Option<&'static str>, CoreError> {
+    let (_, short_name) = normalized_local_branch_name(root, name)?;
+    let current_branch = try_git(
+        root,
+        &[
+            "symbolic-ref".to_string(),
+            "--quiet".to_string(),
+            "--short".to_string(),
+            "HEAD".to_string(),
+        ],
+    );
+    if current_branch.as_deref() == Some(short_name.as_str()) {
+        return Ok(Some("disabled.currentBranch"));
+    }
+    if load_worktrees(root)?
+        .iter()
+        .any(|worktree| worktree.branch.as_deref() == Some(short_name.as_str()))
+    {
+        return Ok(Some("disabled.branchCheckedOutInWorktree"));
+    }
+    Ok(None)
+}
+
+fn local_branch_deletion_plan(root: &Path, name: &str) -> Result<DeletionPlan, CoreError> {
+    let (full_name, short_name) = normalized_local_branch_name(root, name)?;
+    let recovery_oid = resolve_ref_oid(root, &full_name)?;
+    if let Some(issue) = local_branch_deletion_issue(root, &full_name)? {
+        let error_key = if issue == "disabled.currentBranch" {
+            "error.currentBranch"
+        } else {
+            "error.branchCheckedOutInWorktree"
+        };
+        return Err(CoreError::new(error_key).argument("name", short_name));
+    }
+    let mut arguments = BTreeMap::new();
+    arguments.insert("name".to_string(), short_name.clone());
+    Ok(DeletionPlan {
+        arguments,
+        command_args: vec![
+            "branch".to_string(),
+            "--delete".to_string(),
+            "--".to_string(),
+            short_name,
+        ],
+        recovery_oid,
+    })
+}
+
 fn tag_deletion_plan(root: &Path, name: &str) -> Result<DeletionPlan, CoreError> {
     let full_name = if name.starts_with("refs/tags/") {
         name.to_string()
@@ -1284,7 +1597,9 @@ fn remote_branch_deletion_plan(root: &Path, name: &str) -> Result<DeletionPlan, 
 fn deletion_plan(root: &Path, request: &CommandRequest) -> Result<DeletionPlan, CoreError> {
     let name = match request.command.as_str() {
         "deleteWorktree" => required(request.path.as_deref(), "path")?,
-        "deleteTag" | "deleteRemoteBranch" => required(request.name.as_deref(), "name")?,
+        "deleteLocalBranch" | "deleteTag" | "deleteRemoteBranch" => {
+            required(request.name.as_deref(), "name")?
+        }
         _ => {
             return Err(
                 CoreError::new("error.unsupportedCommand").argument("command", &request.command)
@@ -1293,6 +1608,7 @@ fn deletion_plan(root: &Path, request: &CommandRequest) -> Result<DeletionPlan, 
     };
     match request.command.as_str() {
         "deleteWorktree" => worktree_deletion_plan(root, name),
+        "deleteLocalBranch" => local_branch_deletion_plan(root, name),
         "deleteTag" => tag_deletion_plan(root, name),
         "deleteRemoteBranch" => remote_branch_deletion_plan(root, name),
         _ => unreachable!(),
@@ -1393,6 +1709,11 @@ fn available_commands(
             let reference_kind = context.reference_kind.as_deref().unwrap_or_default();
             let is_current = context.is_current.unwrap_or(false);
             if reference_kind == "local" {
+                let ref_name = context.ref_name.as_deref().ok_or_else(|| {
+                    CoreError::new("error.missingArgument").argument("name", "refName")
+                })?;
+                let delete_disabled_reason = local_branch_deletion_issue(&root, ref_name)?;
+                let rebase_state = inspect_rebase_upstream(&root, ref_name)?;
                 commands.push(descriptor(
                     "switchBranch",
                     "branch",
@@ -1409,6 +1730,13 @@ fn available_commands(
                 ));
                 commands.push(descriptor("setUpstream", "sync", "normal", true, None));
                 commands.push(descriptor(
+                    "rebaseUpstream",
+                    "sync",
+                    "destructive",
+                    rebase_state.disabled_reason().is_none(),
+                    rebase_state.disabled_reason(),
+                ));
+                commands.push(descriptor(
                     "push",
                     "sync",
                     "caution",
@@ -1421,6 +1749,13 @@ fn available_commands(
                     "destructive",
                     is_current,
                     (!is_current).then_some("disabled.currentBranchRequired"),
+                ));
+                commands.push(descriptor(
+                    "deleteLocalBranch",
+                    "delete",
+                    "destructive",
+                    delete_disabled_reason.is_none(),
+                    delete_disabled_reason,
                 ));
             } else if reference_kind == "remote" {
                 let is_remote_head = context
@@ -1484,10 +1819,12 @@ fn command_metadata(id: &str) -> Result<CommandDescriptor, CoreError> {
         | "trackRemoteBranch"
         | "fetch" => ("branch", "normal"),
         "push" => ("sync", "caution"),
-        "forcePushWithLease" | "removeLatestKeepChanges" | "squashSelected" => {
+        "rebaseUpstream" | "forcePushWithLease" | "removeLatestKeepChanges" | "squashSelected" => {
             ("rewrite", "destructive")
         }
-        "deleteWorktree" | "deleteTag" | "deleteRemoteBranch" => ("delete", "destructive"),
+        "deleteWorktree" | "deleteLocalBranch" | "deleteTag" | "deleteRemoteBranch" => {
+            ("delete", "destructive")
+        }
         _ => return Err(CoreError::new("error.unsupportedCommand").argument("command", id)),
     };
     Ok(descriptor(id, group, risk, true, None))
@@ -1509,6 +1846,26 @@ fn preview_command(path: &str, request: &CommandRequest) -> Result<CommandPrevie
                 arguments.insert("remote".to_string(), remote.to_string());
             }
             command_lines.push(display_git_command(&root, &args));
+        }
+        "rebaseUpstream" => {
+            let branch = required(request.branch.as_deref(), "branch")?;
+            let plan = rebase_upstream_plan(&root, branch)?;
+            command_lines.push(display_git_command(&root, &plan.command_args));
+            warnings.push(localized_message(
+                "warning.rebaseState",
+                [
+                    (
+                        "ahead",
+                        plan.arguments.get("ahead").cloned().unwrap_or_default(),
+                    ),
+                    (
+                        "behind",
+                        plan.arguments.get("behind").cloned().unwrap_or_default(),
+                    ),
+                ],
+            ));
+            arguments = plan.arguments;
+            confirmation_count = 1;
         }
         "push" | "forcePushWithLease" => {
             let upstream = try_git(
@@ -1670,7 +2027,7 @@ fn preview_command(path: &str, request: &CommandRequest) -> Result<CommandPrevie
             arguments = plan.arguments;
             confirmation_count = 1;
         }
-        "deleteWorktree" | "deleteTag" | "deleteRemoteBranch" => {
+        "deleteWorktree" | "deleteLocalBranch" | "deleteTag" | "deleteRemoteBranch" => {
             let plan = deletion_plan(&root, request)?;
             command_lines.push(display_git_command(&root, &plan.command_args));
             arguments = plan.arguments;
@@ -1709,6 +2066,18 @@ fn execute_command(path: &str, request: &CommandRequest) -> Result<OperationResu
                 arguments.insert("remote".to_string(), remote.to_string());
             }
             run_git(&root, &args)?
+        }
+        "rebaseUpstream" => {
+            let branch = required(request.branch.as_deref(), "branch")?;
+            let plan = rebase_upstream_plan(&root, branch)?;
+            let backup = create_recovery_ref(&root, &plan.head_oid)?;
+            recovery_ref = Some(backup.clone());
+            arguments = plan.arguments;
+            arguments.insert("recovery".to_string(), backup.clone());
+            run_git(&root, &plan.command_args).map_err(|mut error| {
+                error.details = format!("{}\nRecovery ref: {backup}", error.details);
+                error
+            })?
         }
         "push" => run_git(&root, &["push".to_string()])?,
         "forcePushWithLease" => run_git(
@@ -1846,7 +2215,7 @@ fn execute_command(path: &str, request: &CommandRequest) -> Result<OperationResu
                 error
             })?
         }
-        "deleteWorktree" | "deleteTag" | "deleteRemoteBranch" => {
+        "deleteWorktree" | "deleteLocalBranch" | "deleteTag" | "deleteRemoteBranch" => {
             let plan = deletion_plan(&root, request)?;
             let backup = create_recovery_ref(&root, &plan.recovery_oid)?;
             recovery_ref = Some(backup.clone());

@@ -18,6 +18,28 @@ final class ContextTableView: NSTableView {
     }
 }
 
+final class CommitTableRowView: NSTableRowView {
+    var tintColor: NSColor?
+
+    override func drawBackground(in dirtyRect: NSRect) {
+        NSColor.textBackgroundColor.setFill()
+        dirtyRect.fill()
+        if let tintColor {
+            tintColor.setFill()
+            dirtyRect.fill()
+        }
+    }
+
+    override func drawSelection(in dirtyRect: NSRect) {
+        guard selectionHighlightStyle != .none else { return }
+        let color = isEmphasized
+            ? NSColor.selectedContentBackgroundColor
+            : NSColor.unemphasizedSelectedContentBackgroundColor
+        color.setFill()
+        dirtyRect.fill()
+    }
+}
+
 final class ContextOutlineView: NSOutlineView {
     var contextMenuProvider: ((Int) -> NSMenu?)?
 
@@ -32,6 +54,7 @@ final class ContextOutlineView: NSOutlineView {
 
 enum SidebarNodeKind {
     case group
+    case folder
     case branch
     case tag
     case worktree
@@ -43,6 +66,7 @@ final class SidebarNode: NSObject {
     let kind: SidebarNodeKind
     let reference: ReferenceSummary?
     let worktree: WorktreeSummary?
+    let isFavorite: Bool
     var children: [SidebarNode]
 
     init(
@@ -51,6 +75,7 @@ final class SidebarNode: NSObject {
         kind: SidebarNodeKind,
         reference: ReferenceSummary? = nil,
         worktree: WorktreeSummary? = nil,
+        isFavorite: Bool = false,
         children: [SidebarNode] = []
     ) {
         self.id = id
@@ -58,6 +83,7 @@ final class SidebarNode: NSObject {
         self.kind = kind
         self.reference = reference
         self.worktree = worktree
+        self.isFavorite = isFavorite
         self.children = children
     }
 }
@@ -85,6 +111,139 @@ final class MenuCommandPayload: NSObject {
         self.oids = oids
         self.reference = reference
         self.worktree = worktree
+    }
+}
+
+final class ScheduledFetchSettingsView: NSView, NSTextFieldDelegate {
+    private let localizer: Localizer
+    private let initialEnabled: Bool
+    private let initialIntervalMinutes: Int
+    private let currentNextFetchDate: Date?
+    private let enabledButton: NSButton
+    private let intervalField = NSTextField()
+    private let nextFetchValue = NSTextField(wrappingLabelWithString: "")
+    private let dateFormatter = DateFormatter()
+
+    var isEnabled: Bool {
+        enabledButton.state == .on
+    }
+
+    var intervalMinutes: Int? {
+        guard let value = Int(intervalField.stringValue), value >= 1 else { return nil }
+        return value
+    }
+
+    init(
+        localizer: Localizer,
+        enabled: Bool,
+        intervalMinutes: Int,
+        nextFetchDate: Date?
+    ) {
+        self.localizer = localizer
+        initialEnabled = enabled
+        initialIntervalMinutes = intervalMinutes
+        currentNextFetchDate = nextFetchDate
+        enabledButton = NSButton(
+            checkboxWithTitle: localizer.text("settings.scheduledFetch.enabled"),
+            target: nil,
+            action: nil
+        )
+        super.init(frame: NSRect(x: 0, y: 0, width: 400, height: 106))
+
+        enabledButton.state = enabled ? .on : .off
+        enabledButton.target = self
+        enabledButton.action = #selector(settingsChanged(_:))
+
+        let intervalLabel = NSTextField(
+            labelWithString: localizer.text("settings.scheduledFetch.interval")
+        )
+        intervalField.stringValue = String(intervalMinutes)
+        intervalField.alignment = .right
+        intervalField.delegate = self
+        intervalField.setAccessibilityLabel(
+            localizer.text("settings.scheduledFetch.interval.accessibility")
+        )
+        intervalField.widthAnchor.constraint(equalToConstant: 88).isActive = true
+        let formatter = NumberFormatter()
+        formatter.numberStyle = .none
+        formatter.allowsFloats = false
+        formatter.minimum = 1
+        intervalField.formatter = formatter
+
+        let minuteLabel = NSTextField(
+            labelWithString: localizer.text("settings.scheduledFetch.minutes")
+        )
+        let intervalRow = NSStackView(views: [intervalLabel, intervalField, minuteLabel])
+        intervalRow.orientation = .horizontal
+        intervalRow.alignment = .firstBaseline
+        intervalRow.spacing = 8
+
+        let nextFetchLabel = NSTextField(
+            labelWithString: localizer.text("settings.scheduledFetch.next")
+        )
+        nextFetchLabel.font = .systemFont(ofSize: 11, weight: .medium)
+        nextFetchLabel.textColor = .secondaryLabelColor
+        nextFetchValue.font = .systemFont(ofSize: 11)
+        nextFetchValue.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        let nextFetchRow = NSStackView(views: [nextFetchLabel, nextFetchValue])
+        nextFetchRow.orientation = .horizontal
+        nextFetchRow.alignment = .firstBaseline
+        nextFetchRow.spacing = 8
+
+        let stack = NSStackView(views: [enabledButton, intervalRow, nextFetchRow])
+        stack.orientation = .vertical
+        stack.alignment = .leading
+        stack.spacing = 10
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(stack)
+        NSLayoutConstraint.activate([
+            stack.leadingAnchor.constraint(equalTo: leadingAnchor),
+            stack.trailingAnchor.constraint(equalTo: trailingAnchor),
+            stack.topAnchor.constraint(equalTo: topAnchor),
+            nextFetchRow.widthAnchor.constraint(equalTo: stack.widthAnchor)
+        ])
+
+        dateFormatter.locale = Locale(identifier: localizer.languageCode)
+        dateFormatter.timeZone = .autoupdatingCurrent
+        dateFormatter.dateStyle = .medium
+        dateFormatter.timeStyle = .medium
+        updatePresentation()
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) is unavailable")
+    }
+
+    func controlTextDidChange(_ notification: Notification) {
+        updatePresentation()
+    }
+
+    @objc private func settingsChanged(_ sender: Any?) {
+        updatePresentation()
+    }
+
+    private func updatePresentation() {
+        intervalField.isEnabled = isEnabled
+        guard isEnabled else {
+            nextFetchValue.stringValue = localizer.text("settings.scheduledFetch.notScheduled")
+            nextFetchValue.textColor = .secondaryLabelColor
+            return
+        }
+        guard let intervalMinutes else {
+            nextFetchValue.stringValue = localizer.text("settings.scheduledFetch.invalidInterval")
+            nextFetchValue.textColor = .systemRed
+            return
+        }
+
+        let settingsAreUnchanged = initialEnabled
+            && intervalMinutes == initialIntervalMinutes
+        let nextDate = settingsAreUnchanged
+            ? currentNextFetchDate
+                ?? Date().addingTimeInterval(TimeInterval(intervalMinutes) * 60)
+            : Date().addingTimeInterval(TimeInterval(intervalMinutes) * 60)
+        nextFetchValue.stringValue = dateFormatter.string(from: nextDate)
+        nextFetchValue.textColor = .labelColor
     }
 }
 

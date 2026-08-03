@@ -11,8 +11,11 @@ readonly RESOURCE_ROOT="$PROJECT_ROOT/Sources/GitDeck/Resources"
 readonly INFO_PLIST="$PROJECT_ROOT/app/Info.plist"
 readonly APP_ICON="$PROJECT_ROOT/app/GitDeck.icns"
 readonly SWIFT_BUILD_DIR="$PROJECT_ROOT/.build"
+readonly WORKTREE_NAME="${PROJECT_ROOT:t}"
+readonly APP_DISPLAY_NAME="GitDeck-$WORKTREE_NAME"
+readonly APP_BUNDLE_NAME="$APP_DISPLAY_NAME.app"
 readonly DIST_DIR="$PROJECT_ROOT/dist"
-readonly APP_OUTPUT="$DIST_DIR/GitDeck.app"
+readonly APP_OUTPUT="$DIST_DIR/$APP_BUNDLE_NAME"
 readonly APP_EXECUTABLE="$APP_OUTPUT/Contents/MacOS/GitDeck"
 readonly DEFAULT_JOBS=4
 
@@ -178,8 +181,8 @@ package_app() {
         set -euo pipefail
 
         local staging_root="$(mktemp -d "$DIST_DIR/.GitDeck-build.XXXXXX")"
-        local staging_app="$staging_root/GitDeck.app"
-        local previous_app="$staging_root/Previous-GitDeck.app"
+        local staging_app="$staging_root/$APP_BUNDLE_NAME"
+        local previous_app="$staging_root/Previous-$APP_BUNDLE_NAME"
         local install_succeeded=0
         local preserve_staging=0
 
@@ -208,10 +211,17 @@ package_app() {
         cp "$swift_binary" "$staging_app/Contents/MacOS/GitDeck"
         cp "$INFO_PLIST" "$staging_app/Contents/Info.plist"
         cp "$APP_ICON" "$staging_app/Contents/Resources/GitDeck.icns"
+        plutil -replace CFBundleDisplayName -string "$APP_DISPLAY_NAME" \
+            "$staging_app/Contents/Info.plist"
 
         local localization_dir
         for localization_dir in "${localization_dirs[@]}"; do
             cp -R "$localization_dir" "$staging_app/Contents/Resources/"
+            local localized_info_plist="$staging_app/Contents/Resources/${localization_dir:t}/InfoPlist.strings"
+            if [ -f "$localized_info_plist" ]; then
+                plutil -convert binary1 "$localized_info_plist"
+                plutil -replace CFBundleDisplayName -string "$APP_DISPLAY_NAME" "$localized_info_plist"
+            fi
         done
 
         plutil -lint "$staging_app/Contents/Info.plist"
@@ -315,12 +325,11 @@ open_demo() {
     fi
 }
 
-# The caller holds the demo lock so a user launch cannot race the smoke app.
+# The caller holds the demo lock to keep repository-wide smoke checks serialized.
+# Smoke launches the executable in prohibited activation mode, without a window
+# or desktop input, so verification never takes over the user's foreground app.
 run_smoke_check_locked() {
-    require_commands git open ps pgrep
-    if pgrep -x GitDeck >/dev/null 2>&1; then
-        die "close the running GitDeck app before the automated smoke check."
-    fi
+    require_commands git ps
 
     (
         set -euo pipefail
@@ -352,14 +361,8 @@ run_smoke_check_locked() {
         trap 'exit 143' TERM
 
         git -C "$smoke_repo" init --quiet
-        open -n "$APP_OUTPUT" --args "$smoke_repo"
-
-        local attempt
-        for attempt in {1..20}; do
-            smoke_pid="$(app_pids_for_executable "$APP_EXECUTABLE" | head -n 1 || true)"
-            [ -z "$smoke_pid" ] || break
-            sleep 0.5
-        done
+        "$APP_EXECUTABLE" --gitdeck-headless-smoke "$smoke_repo" >/dev/null 2>&1 &
+        smoke_pid="$!"
 
         [ -n "$smoke_pid" ] && kill -0 "$smoke_pid" 2>/dev/null || \
             die "GitDeck did not remain running during the smoke check."

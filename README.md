@@ -17,13 +17,20 @@
 ## 当前 Demo
 
 - 在同一窗口用顶部标签打开、切换和关闭多个本地 Git 仓库
-- 线性提交列表、搜索，以及按身份、说明、变更概览和文件增删分组的提交详情
-- 本地分支、远程分支、Tag、Worktree 侧栏
+- 线性提交列表、搜索，以及按身份、说明、变更概览和文件增删分组的提交详情；普通提交
+  不再交替变色，统一使用系统文本背景（浅色外观为白色），相对 upstream 独有的领先与
+  落后提交分别使用浅绿色和浅蓝色背景；预览远程跟踪分支时沿用对应本地分支的比较视角
+- 本地分支、远程分支、Tag、Worktree 侧栏；本地分支和 Worktree 使用蓝色向下、绿色向上
+  箭头显示相对 upstream 的落后与领先提交数
+- 远程分支按 `/` 前缀显示为可展开的目录树，例如 `origin/feature/login` 显示在
+  `origin → feature` 下；右键可持久化添加或取消星标，已星标分支在所在目录中置顶
 - 侧栏、提交列表和详情面板可拖动分隔线调整宽度，并保留最小可用宽度
 - 双击本地或远程分支只预览提交记录；切换分支仅通过右键菜单执行
 - Fetch、Push、新建分支、新建 Worktree
-- 左下角身份设置可修改全局或当前仓库的 `user.name` 与 `user.email`；项目配置严格读取
-  `--local`，未配置时输入框保持为空，不显示继承的全局值
+- 左下角用户按钮中的“设置…”可为当前页签对应的代码仓配置定时 Fetch；每个代码仓分别
+  持久化启用状态和整数分钟间隔、分别显示下一次 Fetch 时间，默认启用且互不影响
+- 左下角用户按钮也可修改全局或当前仓库的 `user.name` 与 `user.email`；项目配置严格
+  读取 `--local`，未配置时输入框保持为空，不显示继承的全局值
 - 提交右键：
   - Cherry-pick
   - Revert
@@ -35,12 +42,15 @@
   - Switch
   - 创建 Worktree
   - 设置 upstream
+  - 将当前且落后的本地分支 Rebase 到 upstream；工作区必须干净，执行前创建恢复引用
   - Push
   - Force push with lease
   - 从远程分支创建本地跟踪分支
+  - 安全删除已经合并的非当前本地分支；已在其他 Worktree 签出的分支不允许删除
   - 删除远程分支（使用 lease，远端存在未获取更新时拒绝删除）
 - Tag 和 Worktree 右键可删除；当前、锁定、缺失或存在修改的 Worktree 不允许删除
-- Worktree、Tag 和远程分支删除都需要连续两次确认
+- 本地分支、远程分支、Tag 和 Worktree 删除都需要连续两次确认；删除后保留侧栏目录
+  展开状态和删除位置附近的滚动位置
 - 除顶部仓库标签外，操作按钮和右键命令都有 Tooltip、用途说明和简单例子
 - 所有界面字符串外置；当前提供简体中文和英文
 
@@ -76,12 +86,16 @@ cd gitdeck
 生成：
 
 ```text
-dist/GitDeck.app
+dist/GitDeck-<worktree-name>.app
 ```
 
 构建默认最多使用 4 个并发 job，避免 Swift 和 Rust 同时占满全部 CPU。可以用
 `--jobs N` 显式调整。不同 worktree 共用仓库级构建锁，因此多个 Agent 不会同时执行
-高负载构建；每个 worktree 的 `.build/`、`rust-core/target/` 和 `dist/` 仍相互隔离。
+高负载构建；每个 worktree 的 `.build/`、`rust-core/target/` 和应用产物仍相互隔离。
+应用名使用当前 worktree 目录名作为后缀，例如 worktree `sidebar-fetch-navigation` 会生成
+`dist/GitDeck-sidebar-fetch-navigation.app`，便于在 Spotlight、Finder 和运行时区分不同
+功能版本。`clean` 和成功执行的 `finish --push-main` 都会删除当前 worktree 的完整 `dist/`，
+不会留下已经删除的 worktree 应用。
 
 未配置证书时使用 ad-hoc 签名；这种签名在每次重建后可能再次触发 macOS 的
 Documents 访问授权。长期本地开发按以下方式创建稳定的本机签名身份：
@@ -135,7 +149,7 @@ git config --local gitdeck.codesignIdentity "GitDeck Local Development"
 
 ```bash
 GITDECK_GIT_PATH=/opt/homebrew/bin/git \
-  ./dist/GitDeck.app/Contents/MacOS/GitDeck /path/to/repository
+  ./dist/GitDeck-*.app/Contents/MacOS/GitDeck /path/to/repository
 ```
 
 ## 清理构建产物
@@ -157,6 +171,9 @@ GITDECK_GIT_PATH=/opt/homebrew/bin/git \
 ```bash
 ./scripts/gitdeck-dev verify
 ```
+
+应用 smoke 以无窗口、禁止激活的后台模式直接运行构建产物，不发送鼠标或键盘事件，也不
+占用当前前台 App；多个 worktree 的构建与 smoke 仍由仓库级锁控制资源并发。
 
 用户明确授权当前任务 push 后，Agent 使用以下单一命令执行 fetch、rebase、验证、
 push、并发更新重试，并在远端确认成功后清理当前任务 worktree 和本地分支：

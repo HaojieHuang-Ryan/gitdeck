@@ -61,6 +61,13 @@ struct CommitSummary: Decodable {
     let summary: String
     let decorations: String
     let isHead: Bool
+    let upstreamStatus: CommitUpstreamStatus
+}
+
+enum CommitUpstreamStatus: String, Decodable {
+    case shared
+    case ahead
+    case behind
 }
 
 struct ReferenceSummary: Decodable {
@@ -68,6 +75,8 @@ struct ReferenceSummary: Decodable {
     let name: String
     let oid: String
     let upstream: String?
+    let ahead: Int
+    let behind: Int
     let kind: String
     let isCurrent: Bool
 }
@@ -76,6 +85,9 @@ struct WorktreeSummary: Decodable {
     let path: String
     let headOid: String?
     let branch: String?
+    let upstream: String?
+    let ahead: Int
+    let behind: Int
     let isCurrent: Bool
     let isLocked: Bool
     let isPrunable: Bool

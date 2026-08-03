@@ -1,5 +1,48 @@
 import AppKit
 
+private enum ScheduledFetchDefaults {
+    static let repositoriesKey = "GitDeck.ScheduledFetch.ByRepository"
+    static let enabledKey = "enabled"
+    static let intervalMinutesKey = "intervalMinutes"
+    static let defaultIntervalMinutes = 15
+    static let retryDelay: TimeInterval = 5
+}
+
+private enum RemoteBranchFavoritesDefaults {
+    static let repositoriesKey = "GitDeck.RemoteBranchFavorites.ByRepository"
+}
+
+private struct SidebarViewState {
+    let expandedNodeIDs: Set<String>
+    let scrollOriginY: CGFloat
+}
+
+private struct SidebarScrollAnchor {
+    let sessionID: UUID
+    let neighborID: String?
+    let relativeOffset: CGFloat
+    let fallbackOriginY: CGFloat
+}
+
+private struct ScheduledFetchTarget {
+    let sessionID: UUID
+    let repositoryName: String
+    let root: String
+    let followsCurrentBranch: Bool
+    let historyRevision: String
+}
+
+private struct ScheduledFetchConfiguration {
+    let isEnabled: Bool
+    let intervalMinutes: Int
+}
+
+private struct ScheduledFetchUpdate {
+    let sessionID: UUID
+    let snapshot: RepositorySnapshot
+    let commits: [CommitSummary]
+}
+
 final class MainWindowController: NSWindowController {
     var onLanguageChanged: (() -> Void)?
 
@@ -11,6 +54,11 @@ final class MainWindowController: NSWindowController {
     private var visibleCommits: [CommitSummary] = []
     private var sidebarRoots: [SidebarNode] = []
     private var isBusy = false
+    private var renderedSessionID: UUID?
+    private var sidebarViewStates: [UUID: SidebarViewState] = [:]
+    private var pendingSidebarScrollAnchor: SidebarScrollAnchor?
+    private var scheduledFetchTimers: [UUID: Timer] = [:]
+    private var nextScheduledFetchDates: [UUID: Date] = [:]
 
     private var activeSession: RepositorySession? {
         repositorySessions.first(where: { $0.id == activeSessionID })
@@ -82,6 +130,10 @@ final class MainWindowController: NSWindowController {
         applyLocalization()
     }
 
+    deinit {
+        scheduledFetchTimers.values.forEach { $0.invalidate() }
+    }
+
     @available(*, unavailable)
     required init?(coder: NSCoder) {
         fatalError("init(coder:) is unavailable")
@@ -149,6 +201,7 @@ final class MainWindowController: NSWindowController {
 
         repositoryTabStack.orientation = .horizontal
         repositoryTabStack.alignment = .centerY
+        repositoryTabStack.distribution = .fill
         repositoryTabStack.spacing = 5
 
         let documentView = NSView()
@@ -242,9 +295,9 @@ final class MainWindowController: NSWindowController {
         ])
         stack.orientation = .horizontal
         stack.alignment = .centerY
-        stack.distribution = .fillProportionally
-        stack.spacing = 8
-        stack.edgeInsets = NSEdgeInsets(top: 10, left: 12, bottom: 8, right: 12)
+        stack.distribution = .fill
+        stack.spacing = 10
+        stack.edgeInsets = NSEdgeInsets(top: 9, left: 14, bottom: 9, right: 14)
         stack.translatesAutoresizingMaskIntoConstraints = false
         visual.addSubview(stack)
         NSLayoutConstraint.activate([
@@ -253,14 +306,8 @@ final class MainWindowController: NSWindowController {
             stack.topAnchor.constraint(equalTo: visual.topAnchor),
             stack.bottomAnchor.constraint(equalTo: visual.bottomAnchor)
         ])
-        searchField.widthAnchor.constraint(
-            equalTo: stack.widthAnchor,
-            multiplier: 1.0 / 4.0
-        ).isActive = true
-        searchField.heightAnchor.constraint(
-            equalTo: stack.heightAnchor,
-            multiplier: 0.55
-        ).isActive = true
+        searchField.widthAnchor.constraint(greaterThanOrEqualToConstant: 180).isActive = true
+        searchField.heightAnchor.constraint(equalToConstant: 32).isActive = true
         [
             openButton,
             refreshButton,
@@ -278,12 +325,13 @@ final class MainWindowController: NSWindowController {
     private func configureToolbarButton(_ button: NSButton, symbol: String, action: Selector) {
         button.target = self
         button.action = action
-        button.bezelStyle = .texturedRounded
+        button.bezelStyle = .rounded
         button.controlSize = .large
-        button.font = .systemFont(ofSize: 14)
+        button.font = .systemFont(ofSize: 13)
         button.imagePosition = .imageLeading
         button.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)
-        button.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        button.lineBreakMode = .byTruncatingTail
+        button.setContentHuggingPriority(.required, for: .horizontal)
     }
 
     private func rebuildRepositoryTabs() {
@@ -314,7 +362,12 @@ final class MainWindowController: NSWindowController {
             selectButton.isBordered = false
             selectButton.font = .systemFont(ofSize: 11.5, weight: isActive ? .semibold : .regular)
             selectButton.lineBreakMode = .byTruncatingMiddle
+            selectButton.toolTip = session.info.root
             selectButton.isEnabled = !isBusy
+            let selectButtonWidth = min(
+                max(selectButton.intrinsicContentSize.width, 64),
+                180
+            )
 
             let closeButton = NSButton(
                 image: NSImage(
@@ -344,10 +397,16 @@ final class MainWindowController: NSWindowController {
                 content.topAnchor.constraint(equalTo: container.topAnchor),
                 content.bottomAnchor.constraint(equalTo: container.bottomAnchor),
                 container.heightAnchor.constraint(equalToConstant: 28),
+                selectButton.widthAnchor.constraint(equalToConstant: selectButtonWidth),
                 closeButton.widthAnchor.constraint(equalToConstant: 18)
             ])
             repositoryTabStack.addArrangedSubview(container)
         }
+
+        let trailingSpacer = NSView()
+        trailingSpacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        trailingSpacer.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        repositoryTabStack.addArrangedSubview(trailingSpacer)
     }
 
     @objc private func selectRepositoryTab(_ sender: NSButton) {
@@ -370,7 +429,13 @@ final class MainWindowController: NSWindowController {
         }
 
         let wasActive = id == activeSessionID
+        scheduledFetchTimers.removeValue(forKey: id)?.invalidate()
+        nextScheduledFetchDates.removeValue(forKey: id)
         repositorySessions.remove(at: index)
+        sidebarViewStates.removeValue(forKey: id)
+        if renderedSessionID == id {
+            renderedSessionID = nil
+        }
         if wasActive {
             if repositorySessions.isEmpty {
                 activeSessionID = nil
@@ -456,7 +521,8 @@ final class MainWindowController: NSWindowController {
         commitTable.dataSource = self
         commitTable.delegate = self
         commitTable.rowHeight = 28
-        commitTable.usesAlternatingRowBackgroundColors = true
+        commitTable.usesAlternatingRowBackgroundColors = false
+        commitTable.backgroundColor = .textBackgroundColor
         commitTable.allowsMultipleSelection = true
         commitTable.columnAutoresizingStyle = .lastColumnOnlyAutoresizingStyle
 
@@ -1041,6 +1107,7 @@ final class MainWindowController: NSWindowController {
     }
 
     @objc func openRepository(_ sender: Any?) {
+        guard !isBusy else { return }
         let panel = NSOpenPanel()
         panel.title = localizer.text("dialog.openRepository.title")
         panel.prompt = localizer.text("dialog.choose")
@@ -1077,6 +1144,7 @@ final class MainWindowController: NSWindowController {
                             let session = RepositorySession(info: info, snapshot: snapshot)
                             self.repositorySessions.append(session)
                             self.activeSessionID = session.id
+                            self.resetScheduledFetchTimer(for: session)
                         }
                     }
                     self.renderActiveSession()
@@ -1135,9 +1203,11 @@ final class MainWindowController: NSWindowController {
     }
 
     private func renderActiveSession() {
+        saveRenderedSidebarState()
         guard let session = activeSession else {
             visibleCommits = []
             sidebarRoots = []
+            renderedSessionID = nil
             searchField.stringValue = ""
             commitTable.reloadData()
             sidebarOutline.reloadData()
@@ -1228,6 +1298,8 @@ final class MainWindowController: NSWindowController {
         languageButton.isEnabled = !isBusy
         gitIdentityButton.isEnabled = !isBusy
         searchField.isEnabled = hasRepository && !isBusy
+        sidebarOutline.isEnabled = hasRepository && !isBusy
+        commitTable.isEnabled = hasRepository && !isBusy
         rebuildRepositoryTabs()
     }
 
@@ -1270,6 +1342,215 @@ final class MainWindowController: NSWindowController {
         onLanguageChanged?()
     }
 
+    @objc func showScheduledFetchSettings(_ sender: Any?) {
+        guard !isBusy, let session = activeSession else { return }
+        let configuration = scheduledFetchConfiguration(for: session.info.root)
+        let alert = NSAlert()
+        alert.messageText = localizer.text(
+            "settings.scheduledFetch.title",
+            arguments: ["repository": session.info.name]
+        )
+        alert.informativeText = localizer.text(
+            "settings.scheduledFetch.description",
+            arguments: ["repository": session.info.name]
+        )
+        alert.addButton(withTitle: localizer.text("dialog.save"))
+        alert.addButton(withTitle: localizer.text("dialog.cancel"))
+        let settingsView = ScheduledFetchSettingsView(
+            localizer: localizer,
+            enabled: configuration.isEnabled,
+            intervalMinutes: configuration.intervalMinutes,
+            nextFetchDate: nextScheduledFetchDates[session.id]
+        )
+        alert.accessoryView = settingsView
+        guard alert.runModal() == .alertFirstButtonReturn else { return }
+        guard !settingsView.isEnabled || settingsView.intervalMinutes != nil else {
+            let validationAlert = NSAlert()
+            validationAlert.alertStyle = .warning
+            validationAlert.messageText = localizer.text(
+                "settings.scheduledFetch.invalidInterval"
+            )
+            validationAlert.addButton(withTitle: localizer.text("dialog.close"))
+            validationAlert.runModal()
+            return
+        }
+
+        let updatedConfiguration = ScheduledFetchConfiguration(
+            isEnabled: settingsView.isEnabled,
+            intervalMinutes: settingsView.intervalMinutes ?? configuration.intervalMinutes
+        )
+        saveScheduledFetchConfiguration(updatedConfiguration, for: session.info.root)
+        resetScheduledFetchTimer(for: session)
+        if let nextScheduledFetchDate = nextScheduledFetchDates[session.id] {
+            statusLabel.stringValue = localizer.text(
+                "status.scheduledFetchEnabled",
+                arguments: [
+                    "repository": session.info.name,
+                    "date": formattedScheduledFetchDate(nextScheduledFetchDate)
+                ]
+            )
+        } else {
+            statusLabel.stringValue = localizer.text(
+                "status.scheduledFetchDisabled",
+                arguments: ["repository": session.info.name]
+            )
+        }
+    }
+
+    private func scheduledFetchConfiguration(for root: String) -> ScheduledFetchConfiguration {
+        guard let stored = UserDefaults.standard.dictionary(
+            forKey: ScheduledFetchDefaults.repositoriesKey
+        )?[root] as? [String: Any] else {
+            return ScheduledFetchConfiguration(
+                isEnabled: true,
+                intervalMinutes: ScheduledFetchDefaults.defaultIntervalMinutes
+            )
+        }
+        let intervalMinutes = (stored[ScheduledFetchDefaults.intervalMinutesKey] as? NSNumber)?
+            .intValue ?? ScheduledFetchDefaults.defaultIntervalMinutes
+        return ScheduledFetchConfiguration(
+            isEnabled: (stored[ScheduledFetchDefaults.enabledKey] as? NSNumber)?.boolValue ?? true,
+            intervalMinutes: intervalMinutes > 0
+                ? intervalMinutes
+                : ScheduledFetchDefaults.defaultIntervalMinutes
+        )
+    }
+
+    private func saveScheduledFetchConfiguration(
+        _ configuration: ScheduledFetchConfiguration,
+        for root: String
+    ) {
+        let defaults = UserDefaults.standard
+        var repositories = defaults.dictionary(
+            forKey: ScheduledFetchDefaults.repositoriesKey
+        ) ?? [:]
+        repositories[root] = [
+            ScheduledFetchDefaults.enabledKey: configuration.isEnabled,
+            ScheduledFetchDefaults.intervalMinutesKey: configuration.intervalMinutes
+        ]
+        defaults.set(repositories, forKey: ScheduledFetchDefaults.repositoriesKey)
+    }
+
+    private func resetScheduledFetchTimer(
+        for session: RepositorySession,
+        delay: TimeInterval? = nil
+    ) {
+        scheduledFetchTimers.removeValue(forKey: session.id)?.invalidate()
+        nextScheduledFetchDates.removeValue(forKey: session.id)
+        let configuration = scheduledFetchConfiguration(for: session.info.root)
+        guard configuration.isEnabled else { return }
+
+        let interval = delay ?? TimeInterval(configuration.intervalMinutes) * 60
+        let nextDate = Date().addingTimeInterval(interval)
+        let timer = Timer(
+            fireAt: nextDate,
+            interval: 0,
+            target: self,
+            selector: #selector(scheduledFetchTimerDidFire(_:)),
+            userInfo: session.id.uuidString,
+            repeats: false
+        )
+        timer.tolerance = min(5, interval * 0.05)
+        scheduledFetchTimers[session.id] = timer
+        nextScheduledFetchDates[session.id] = nextDate
+        RunLoop.main.add(timer, forMode: .common)
+    }
+
+    @objc private func scheduledFetchTimerDidFire(_ timer: Timer) {
+        guard let rawSessionID = timer.userInfo as? String,
+              let sessionID = UUID(uuidString: rawSessionID),
+              timer === scheduledFetchTimers[sessionID] else {
+            return
+        }
+        scheduledFetchTimers.removeValue(forKey: sessionID)
+        nextScheduledFetchDates.removeValue(forKey: sessionID)
+        guard let session = repositorySessions.first(where: { $0.id == sessionID }) else {
+            return
+        }
+        guard !isBusy, NSApp.modalWindow == nil else {
+            resetScheduledFetchTimer(for: session, delay: ScheduledFetchDefaults.retryDelay)
+            return
+        }
+        resetScheduledFetchTimer(for: session)
+        performScheduledFetch(for: session)
+    }
+
+    private func performScheduledFetch(for session: RepositorySession) {
+        let target = ScheduledFetchTarget(
+            sessionID: session.id,
+            repositoryName: session.info.name,
+            root: session.info.root,
+            followsCurrentBranch: session.followsCurrentBranch,
+            historyRevision: session.historyRevision
+        )
+
+        setBusy(
+            true,
+            statusKey: "status.scheduledFetchRunning",
+            arguments: ["repository": target.repositoryName]
+        )
+        DispatchQueue.global(qos: .utility).async { [weak self] in
+            guard let self else { return }
+            let update: ScheduledFetchUpdate?
+            do {
+                _ = try self.core.execute(
+                    path: target.root,
+                    request: CommandRequest(command: "fetch")
+                )
+                let snapshot = try self.core.snapshot(path: target.root)
+                let commits = target.followsCurrentBranch
+                    ? snapshot.commits
+                    : try self.core.commitHistory(
+                        path: target.root,
+                        revision: target.historyRevision
+                    )
+                update = ScheduledFetchUpdate(
+                    sessionID: target.sessionID,
+                    snapshot: snapshot,
+                    commits: commits
+                )
+            } catch {
+                update = nil
+            }
+
+            DispatchQueue.main.async {
+                if let update,
+                   let session = self.repositorySessions.first(where: {
+                        $0.id == update.sessionID
+                   }) {
+                    if session.followsCurrentBranch {
+                        session.followCurrent(snapshot: update.snapshot)
+                    } else {
+                        session.snapshot = update.snapshot
+                        session.commits = update.commits
+                    }
+                }
+                self.renderActiveSession()
+                self.setBusy(false)
+                if update == nil {
+                    self.statusLabel.stringValue = self.localizer.text(
+                        "status.scheduledFetchFailed",
+                        arguments: ["repository": target.repositoryName]
+                    )
+                } else {
+                    self.statusLabel.stringValue = self.localizer.text(
+                        "status.scheduledFetchComplete",
+                        arguments: ["repository": target.repositoryName]
+                    )
+                }
+            }
+        }
+    }
+
+    private func formattedScheduledFetchDate(_ date: Date) -> String {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: localizer.languageCode)
+        formatter.timeZone = .autoupdatingCurrent
+        formatter.dateStyle = .medium
+        formatter.timeStyle = .medium
+        return formatter.string(from: date)
+    }
+
     @objc private func showGitIdentityMenu(_ sender: NSButton) {
         let menu = NSMenu()
         let globalItem = NSMenuItem(
@@ -1288,6 +1569,20 @@ final class MainWindowController: NSWindowController {
         repositoryItem.target = self
         repositoryItem.isEnabled = repositoryInfo != nil
         menu.addItem(repositoryItem)
+
+        if let repositoryName = repositoryInfo?.name {
+            menu.addItem(.separator())
+            let settingsItem = NSMenuItem(
+                title: localizer.text(
+                    "menu.scheduledFetchSettings",
+                    arguments: ["repository": repositoryName]
+                ),
+                action: #selector(showScheduledFetchSettings(_:)),
+                keyEquivalent: ""
+            )
+            settingsItem.target = self
+            menu.addItem(settingsItem)
+        }
 
         menu.popUp(
             positioning: nil,
@@ -1477,8 +1772,10 @@ final class MainWindowController: NSWindowController {
     }
 
     private func rebuildSidebar() {
-        guard let snapshot else {
+        saveRenderedSidebarState()
+        guard let snapshot, let sessionID = activeSessionID else {
             sidebarRoots = []
+            renderedSessionID = nil
             sidebarOutline.reloadData()
             return
         }
@@ -1493,16 +1790,10 @@ final class MainWindowController: NSWindowController {
                     reference: reference
                 )
             }
-        let remote = snapshot.references
-            .filter { $0.kind == "remote" }
-            .map { reference in
-                SidebarNode(
-                    id: reference.fullName,
-                    title: reference.name,
-                    kind: .branch,
-                    reference: reference
-                )
-            }
+        let remote = makeRemoteBranchNodes(
+            references: snapshot.references.filter { $0.kind == "remote" },
+            favoriteIDs: remoteBranchFavoriteIDs()
+        )
         let tags = snapshot.references
             .filter { $0.kind == "tag" }
             .map { reference in
@@ -1550,11 +1841,18 @@ final class MainWindowController: NSWindowController {
             )
         ]
         sidebarOutline.reloadData()
-        sidebarRoots.forEach { sidebarOutline.expandItem($0) }
+        if let state = sidebarViewStates[sessionID] {
+            restoreSidebarExpansion(nodeIDs: state.expandedNodeIDs)
+        } else {
+            sidebarRoots.forEach { sidebarOutline.expandItem($0) }
+            sidebarRoots
+                .first(where: { $0.id == "remote" })?
+                .children
+                .filter { $0.kind == .folder }
+                .forEach { sidebarOutline.expandItem($0) }
+        }
         if let historyReferenceID = activeSession?.historyReferenceID,
-           let historyNode = sidebarRoots
-               .flatMap(\.children)
-               .first(where: { $0.id == historyReferenceID }) {
+           let historyNode = sidebarNode(withID: historyReferenceID, in: sidebarRoots) {
             let row = sidebarOutline.row(forItem: historyNode)
             if row >= 0 {
                 sidebarOutline.selectRowIndexes(
@@ -1563,6 +1861,173 @@ final class MainWindowController: NSWindowController {
                 )
             }
         }
+        restoreSidebarScrollPosition(
+            state: sidebarViewStates[sessionID],
+            sessionID: sessionID
+        )
+        renderedSessionID = sessionID
+    }
+
+    private func makeRemoteBranchNodes(
+        references: [ReferenceSummary],
+        favoriteIDs: Set<String>
+    ) -> [SidebarNode] {
+        let container = SidebarNode(
+            id: "remote-tree",
+            title: "",
+            kind: .folder
+        )
+        for reference in references {
+            let remotePrefix = "refs/remotes/"
+            let hierarchicalName = reference.fullName.hasPrefix(remotePrefix)
+                ? String(reference.fullName.dropFirst(remotePrefix.count))
+                : reference.name
+            let components = hierarchicalName.split(separator: "/").map(String.init)
+            guard let leafTitle = components.last else { continue }
+            var parent = container
+            var prefix: [String] = []
+            for component in components.dropLast() {
+                prefix.append(component)
+                let folderID = "remote-folder:\(prefix.joined(separator: "/"))"
+                if let existing = parent.children.first(where: { $0.id == folderID }) {
+                    parent = existing
+                } else {
+                    let folder = SidebarNode(
+                        id: folderID,
+                        title: component,
+                        kind: .folder
+                    )
+                    parent.children.append(folder)
+                    parent = folder
+                }
+            }
+            parent.children.append(
+                SidebarNode(
+                    id: reference.fullName,
+                    title: leafTitle,
+                    kind: .branch,
+                    reference: reference,
+                    isFavorite: favoriteIDs.contains(reference.fullName)
+                )
+            )
+        }
+        sortRemoteBranchNodes(&container.children)
+        return container.children
+    }
+
+    private func sortRemoteBranchNodes(_ nodes: inout [SidebarNode]) {
+        for node in nodes {
+            sortRemoteBranchNodes(&node.children)
+        }
+        nodes.sort(by: sidebarNodeSort)
+    }
+
+    private func sidebarNodeSort(_ lhs: SidebarNode, _ rhs: SidebarNode) -> Bool {
+        if lhs.isFavorite != rhs.isFavorite {
+            return lhs.isFavorite
+        }
+        let lhsIsFolder = lhs.kind == .folder
+        let rhsIsFolder = rhs.kind == .folder
+        if lhsIsFolder != rhsIsFolder {
+            return !lhsIsFolder
+        }
+        return lhs.title.localizedStandardCompare(rhs.title) == .orderedAscending
+    }
+
+    private func remoteBranchFavoriteIDs() -> Set<String> {
+        guard let root = repositoryInfo?.root,
+              let stored = UserDefaults.standard.dictionary(
+                forKey: RemoteBranchFavoritesDefaults.repositoriesKey
+              )?[root] as? [String] else {
+            return []
+        }
+        return Set(stored)
+    }
+
+    private func saveRemoteBranchFavoriteIDs(_ favoriteIDs: Set<String>) {
+        guard let root = repositoryInfo?.root else { return }
+        let defaults = UserDefaults.standard
+        var repositories = defaults.dictionary(
+            forKey: RemoteBranchFavoritesDefaults.repositoriesKey
+        ) ?? [:]
+        if favoriteIDs.isEmpty {
+            repositories.removeValue(forKey: root)
+        } else {
+            repositories[root] = favoriteIDs.sorted()
+        }
+        defaults.set(
+            repositories,
+            forKey: RemoteBranchFavoritesDefaults.repositoriesKey
+        )
+    }
+
+    private func sidebarNode(withID id: String, in nodes: [SidebarNode]) -> SidebarNode? {
+        for node in nodes {
+            if node.id == id {
+                return node
+            }
+            if let match = sidebarNode(withID: id, in: node.children) {
+                return match
+            }
+        }
+        return nil
+    }
+
+    private func flattenedSidebarNodes(_ nodes: [SidebarNode]) -> [SidebarNode] {
+        nodes.flatMap { node in
+            [node] + flattenedSidebarNodes(node.children)
+        }
+    }
+
+    private func saveRenderedSidebarState() {
+        guard let renderedSessionID,
+              let clipView = sidebarOutline.enclosingScrollView?.contentView else {
+            return
+        }
+        let expandedNodeIDs = Set(
+            flattenedSidebarNodes(sidebarRoots)
+                .filter { !$0.children.isEmpty && sidebarOutline.isItemExpanded($0) }
+                .map(\.id)
+        )
+        sidebarViewStates[renderedSessionID] = SidebarViewState(
+            expandedNodeIDs: expandedNodeIDs,
+            scrollOriginY: clipView.bounds.origin.y
+        )
+    }
+
+    private func restoreSidebarExpansion(nodeIDs: Set<String>) {
+        for node in flattenedSidebarNodes(sidebarRoots) where nodeIDs.contains(node.id) {
+            sidebarOutline.expandItem(node)
+        }
+    }
+
+    private func restoreSidebarScrollPosition(
+        state: SidebarViewState?,
+        sessionID: UUID
+    ) {
+        guard let scrollView = sidebarOutline.enclosingScrollView else { return }
+        sidebarOutline.layoutSubtreeIfNeeded()
+        let clipView = scrollView.contentView
+        var originY = state?.scrollOriginY ?? 0
+        if let anchor = pendingSidebarScrollAnchor, anchor.sessionID == sessionID {
+            originY = anchor.fallbackOriginY
+            if let neighborID = anchor.neighborID,
+               let neighbor = sidebarNode(withID: neighborID, in: sidebarRoots) {
+                let row = sidebarOutline.row(forItem: neighbor)
+                if row >= 0 {
+                    originY = sidebarOutline.rect(ofRow: row).minY - anchor.relativeOffset
+                }
+            }
+            pendingSidebarScrollAnchor = nil
+        }
+        let maximumY = max(0, sidebarOutline.bounds.height - clipView.bounds.height)
+        clipView.scroll(
+            to: NSPoint(
+                x: clipView.bounds.origin.x,
+                y: min(max(0, originY), maximumY)
+            )
+        )
+        scrollView.reflectScrolledClipView(clipView)
     }
 
     private func commitContextMenu(for row: Int) -> NSMenu? {
@@ -1615,7 +2080,7 @@ final class MainWindowController: NSWindowController {
 
         do {
             let commands = try core.availableCommands(path: root, context: context)
-            return makeMenu(commands: commands) { descriptor in
+            let menu = makeMenu(commands: commands) { descriptor in
                 MenuCommandPayload(
                     descriptor: descriptor,
                     context: context,
@@ -1623,6 +2088,29 @@ final class MainWindowController: NSWindowController {
                     worktree: node.worktree
                 )
             }
+            if let reference = node.reference, reference.kind == "remote" {
+                let favoriteItem = NSMenuItem(
+                    title: localizer.text(
+                        node.isFavorite
+                            ? "sidebar.favorite.remove"
+                            : "sidebar.favorite.add"
+                    ),
+                    action: #selector(toggleRemoteBranchFavorite(_:)),
+                    keyEquivalent: ""
+                )
+                favoriteItem.target = self
+                favoriteItem.representedObject = reference.fullName
+                favoriteItem.isEnabled = !isBusy
+                favoriteItem.image = NSImage(
+                    systemSymbolName: node.isFavorite ? "star.fill" : "star",
+                    accessibilityDescription: nil
+                )
+                if !menu.items.isEmpty {
+                    menu.insertItem(.separator(), at: 0)
+                }
+                menu.insertItem(favoriteItem, at: 0)
+            }
+            return menu
         } catch {
             statusLabel.stringValue = errorText(error)
             return nil
@@ -1684,6 +2172,33 @@ final class MainWindowController: NSWindowController {
             }
         }
         return NSImage(systemSymbolName: symbol, accessibilityDescription: nil)
+    }
+
+    @objc private func toggleRemoteBranchFavorite(_ sender: NSMenuItem) {
+        guard !isBusy,
+              let referenceID = sender.representedObject as? String,
+              let reference = sidebarNode(
+                withID: referenceID,
+                in: sidebarRoots
+              )?.reference else {
+            return
+        }
+        var favoriteIDs = remoteBranchFavoriteIDs()
+        let isNowFavorite: Bool
+        if favoriteIDs.remove(referenceID) != nil {
+            isNowFavorite = false
+        } else {
+            favoriteIDs.insert(referenceID)
+            isNowFavorite = true
+        }
+        saveRemoteBranchFavoriteIDs(favoriteIDs)
+        rebuildSidebar()
+        statusLabel.stringValue = localizer.text(
+            isNowFavorite
+                ? "status.remoteBranchFavoriteAdded"
+                : "status.remoteBranchFavoriteRemoved",
+            arguments: ["branch": reference.name]
+        )
     }
 
     @objc private func handleContextCommand(_ sender: NSMenuItem) {
@@ -1782,10 +2297,11 @@ final class MainWindowController: NSWindowController {
             }
         case "deleteWorktree":
             request.path = payload.worktree?.path
-        case "deleteTag", "deleteRemoteBranch":
+        case "deleteLocalBranch", "deleteTag", "deleteRemoteBranch":
             request.name = payload.reference?.fullName
-        case "push", "forcePushWithLease":
-            break
+        case "rebaseUpstream":
+            request.branch = payload.reference?.name
+        case "push", "forcePushWithLease": break
         default:
             return nil
         }
@@ -1868,6 +2384,7 @@ final class MainWindowController: NSWindowController {
 
     private func execute(request: CommandRequest, preview: CommandPreview) {
         guard let root = repositoryInfo?.root else { return }
+        captureSidebarScrollAnchor(for: request)
         setBusy(
             true,
             statusKey: "status.runningCommand",
@@ -1882,6 +2399,8 @@ final class MainWindowController: NSWindowController {
                     self.show(result: result)
                     if request.command == "switchBranch" {
                         self.activeSession?.followsCurrentBranch = true
+                    } else if request.name == self.activeSession?.historyReferenceID {
+                        self.activeSession?.followsCurrentBranch = true
                     }
                     self.refreshRepository()
                 }
@@ -1893,6 +2412,46 @@ final class MainWindowController: NSWindowController {
                 }
             }
         }
+    }
+
+    private func captureSidebarScrollAnchor(for request: CommandRequest) {
+        let targetID: String?
+        switch request.command {
+        case "deleteWorktree":
+            targetID = request.path
+        case "deleteLocalBranch", "deleteTag", "deleteRemoteBranch":
+            targetID = request.name
+        default:
+            return
+        }
+        guard let sessionID = activeSessionID,
+              let targetID,
+              let target = sidebarNode(withID: targetID, in: sidebarRoots),
+              let clipView = sidebarOutline.enclosingScrollView?.contentView else {
+            return
+        }
+        let targetRow = sidebarOutline.row(forItem: target)
+        guard targetRow >= 0 else { return }
+        let neighborRow: Int?
+        if targetRow + 1 < sidebarOutline.numberOfRows {
+            neighborRow = targetRow + 1
+        } else if targetRow > 0 {
+            neighborRow = targetRow - 1
+        } else {
+            neighborRow = nil
+        }
+        let neighbor = neighborRow.flatMap {
+            sidebarOutline.item(atRow: $0) as? SidebarNode
+        }
+        let relativeOffset = neighborRow.map {
+            sidebarOutline.rect(ofRow: $0).minY - clipView.documentVisibleRect.minY
+        } ?? 0
+        pendingSidebarScrollAnchor = SidebarScrollAnchor(
+            sessionID: sessionID,
+            neighborID: neighbor?.id,
+            relativeOffset: relativeOffset,
+            fallbackOriginY: clipView.bounds.origin.y
+        )
     }
 
     private func show(result: OperationResult) {
@@ -1977,11 +2536,18 @@ final class MainWindowController: NSWindowController {
     }
 
     @objc private func sidebarDoubleClick(_ sender: Any?) {
+        guard !isBusy else { return }
         let row = sidebarOutline.clickedRow >= 0
             ? sidebarOutline.clickedRow
             : sidebarOutline.selectedRow
         guard row >= 0, let node = sidebarOutline.item(atRow: row) as? SidebarNode else { return }
-        if let reference = node.reference, node.kind == .branch {
+        if node.kind == .folder {
+            if sidebarOutline.isItemExpanded(node) {
+                sidebarOutline.collapseItem(node)
+            } else {
+                sidebarOutline.expandItem(node)
+            }
+        } else if let reference = node.reference, node.kind == .branch {
             previewHistory(reference: reference)
         } else if let worktree = node.worktree {
             NSWorkspace.shared.open(URL(fileURLWithPath: worktree.path))
@@ -2045,6 +2611,29 @@ extension MainWindowController: NSTableViewDataSource, NSTableViewDelegate {
 
     func tableView(
         _ tableView: NSTableView,
+        rowViewForRow row: Int
+    ) -> NSTableRowView? {
+        guard row >= 0, row < visibleCommits.count else { return nil }
+        let commit = visibleCommits[row]
+        let rowView = CommitTableRowView()
+        rowView.selectionHighlightStyle = .regular
+        switch commit.upstreamStatus {
+        case .ahead:
+            rowView.tintColor = NSColor.systemGreen.withAlphaComponent(0.14)
+        case .behind:
+            rowView.tintColor = NSColor.systemBlue.withAlphaComponent(0.14)
+        case .shared:
+            rowView.tintColor = nil
+        }
+        rowView.setAccessibilityLabel(commit.summary)
+        if let description = upstreamStatusDescription(for: commit) {
+            rowView.setAccessibilityHelp(description)
+        }
+        return rowView
+    }
+
+    func tableView(
+        _ tableView: NSTableView,
         viewFor tableColumn: NSTableColumn?,
         row: Int
     ) -> NSView? {
@@ -2090,7 +2679,11 @@ extension MainWindowController: NSTableViewDataSource, NSTableViewDelegate {
             value = ""
         }
         cell.textField?.stringValue = value
-        cell.toolTip = [commit.summary, commit.decorations]
+        cell.toolTip = [
+            commit.summary,
+            commit.decorations,
+            upstreamStatusDescription(for: commit) ?? ""
+        ]
             .filter { !$0.isEmpty }
             .joined(separator: "\n")
         return cell
@@ -2103,6 +2696,17 @@ extension MainWindowController: NSTableViewDataSource, NSTableViewDelegate {
     private func formattedDate(_ value: String) -> String {
         guard let date = isoDateFormatter.date(from: value) else { return value }
         return displayDateFormatter.string(from: date)
+    }
+
+    private func upstreamStatusDescription(for commit: CommitSummary) -> String? {
+        switch commit.upstreamStatus {
+        case .ahead:
+            localizer.text("table.commit.ahead")
+        case .behind:
+            localizer.text("table.commit.behind")
+        case .shared:
+            nil
+        }
     }
 }
 
@@ -2131,8 +2735,9 @@ extension MainWindowController: NSOutlineViewDataSource, NSOutlineViewDelegate {
         item: Any
     ) -> NSView? {
         guard let node = item as? SidebarNode else { return nil }
+        let showsImage = node.kind != .group
         let identifier = NSUserInterfaceItemIdentifier(
-            node.kind == .group ? "SidebarGroupCell" : "SidebarItemCell"
+            showsImage ? "SidebarItemCell" : "SidebarGroupCell"
         )
         let cell: NSTableCellView
         if let reused = outlineView.makeView(withIdentifier: identifier, owner: self) as? NSTableCellView {
@@ -2145,20 +2750,41 @@ extension MainWindowController: NSOutlineViewDataSource, NSOutlineViewDelegate {
             field.translatesAutoresizingMaskIntoConstraints = false
             cell.textField = field
             cell.addSubview(field)
-            NSLayoutConstraint.activate([
-                field.leadingAnchor.constraint(equalTo: cell.leadingAnchor, constant: 4),
-                field.trailingAnchor.constraint(equalTo: cell.trailingAnchor, constant: -5),
-                field.centerYAnchor.constraint(equalTo: cell.centerYAnchor)
-            ])
+            if showsImage {
+                let imageView = NSImageView()
+                imageView.imageScaling = .scaleProportionallyDown
+                imageView.translatesAutoresizingMaskIntoConstraints = false
+                cell.imageView = imageView
+                cell.addSubview(imageView)
+                NSLayoutConstraint.activate([
+                    imageView.leadingAnchor.constraint(equalTo: cell.leadingAnchor, constant: 3),
+                    imageView.centerYAnchor.constraint(equalTo: cell.centerYAnchor),
+                    imageView.widthAnchor.constraint(equalToConstant: 15),
+                    imageView.heightAnchor.constraint(equalToConstant: 15),
+                    field.leadingAnchor.constraint(equalTo: imageView.trailingAnchor, constant: 5),
+                    field.trailingAnchor.constraint(equalTo: cell.trailingAnchor, constant: -5),
+                    field.centerYAnchor.constraint(equalTo: cell.centerYAnchor)
+                ])
+            } else {
+                NSLayoutConstraint.activate([
+                    field.leadingAnchor.constraint(equalTo: cell.leadingAnchor, constant: 4),
+                    field.trailingAnchor.constraint(equalTo: cell.trailingAnchor, constant: -5),
+                    field.centerYAnchor.constraint(equalTo: cell.centerYAnchor)
+                ])
+            }
         }
-        cell.textField?.stringValue = node.title
         if node.kind == .group {
+            cell.textField?.stringValue = node.title
             cell.textField?.font = .systemFont(ofSize: 10, weight: .semibold)
             cell.textField?.textColor = .secondaryLabelColor
         } else {
-            cell.textField?.font = .systemFont(ofSize: 12)
-            cell.textField?.textColor = .labelColor
+            cell.imageView?.image = sidebarImage(for: node)
+            cell.imageView?.contentTintColor = node.isFavorite
+                ? .systemYellow
+                : .secondaryLabelColor
+            cell.textField?.attributedStringValue = sidebarTitle(for: node)
         }
+        cell.textField?.setAccessibilityLabel(sidebarAccessibilityLabel(for: node))
         if let reference = node.reference, node.kind == .branch {
             var lines = [localizer.text("sidebar.branchPreview.tooltip")]
             if let upstream = reference.upstream {
@@ -2166,16 +2792,123 @@ extension MainWindowController: NSOutlineViewDataSource, NSOutlineViewDelegate {
                     localizer.text("sidebar.upstream", arguments: ["upstream": upstream])
                 )
             }
+            if node.isFavorite {
+                lines.append(localizer.text("sidebar.favorite.tooltip"))
+            }
+            appendTrackingSummary(ahead: reference.ahead, behind: reference.behind, to: &lines)
             cell.toolTip = lines.joined(separator: "\n")
         } else if let worktree = node.worktree {
-            cell.toolTip = worktree.path
+            var lines = [worktree.path]
+            if let upstream = worktree.upstream {
+                lines.append(
+                    localizer.text("sidebar.upstream", arguments: ["upstream": upstream])
+                )
+            }
+            appendTrackingSummary(ahead: worktree.ahead, behind: worktree.behind, to: &lines)
+            cell.toolTip = lines.joined(separator: "\n")
         } else {
             cell.toolTip = node.title
         }
         return cell
     }
 
+    private func sidebarImage(for node: SidebarNode) -> NSImage? {
+        if node.isFavorite {
+            return NSImage(systemSymbolName: "star.fill", accessibilityDescription: nil)
+        }
+        let symbol: String
+        switch node.kind {
+        case .folder:
+            symbol = "folder"
+        case .branch:
+            symbol = "arrow.triangle.branch"
+        case .tag:
+            symbol = "tag"
+        case .worktree:
+            symbol = "square.split.2x1"
+        case .group:
+            return nil
+        }
+        return NSImage(systemSymbolName: symbol, accessibilityDescription: nil)
+    }
+
+    private func sidebarTitle(for node: SidebarNode) -> NSAttributedString {
+        let title = NSMutableAttributedString(
+            string: node.title,
+            attributes: [
+                .font: NSFont.systemFont(ofSize: 12),
+                .foregroundColor: NSColor.labelColor
+            ]
+        )
+        let tracking = sidebarTracking(for: node)
+        if tracking.behind > 0 {
+            title.append(
+                NSAttributedString(
+                    string: "  ↓ \(tracking.behind)",
+                    attributes: [
+                        .font: NSFont.systemFont(ofSize: 11.5, weight: .medium),
+                        .foregroundColor: NSColor.systemBlue
+                    ]
+                )
+            )
+        }
+        if tracking.ahead > 0 {
+            title.append(
+                NSAttributedString(
+                    string: "  ↑ \(tracking.ahead)",
+                    attributes: [
+                        .font: NSFont.systemFont(ofSize: 11.5, weight: .medium),
+                        .foregroundColor: NSColor.systemGreen
+                    ]
+                )
+            )
+        }
+        return title
+    }
+
+    private func sidebarTracking(for node: SidebarNode) -> (ahead: Int, behind: Int) {
+        if let reference = node.reference, reference.kind == "local" {
+            return (reference.ahead, reference.behind)
+        }
+        if let worktree = node.worktree {
+            return (worktree.ahead, worktree.behind)
+        }
+        return (0, 0)
+    }
+
+    private func sidebarAccessibilityLabel(for node: SidebarNode) -> String {
+        let tracking = sidebarTracking(for: node)
+        var components = [node.title]
+        if node.isFavorite {
+            components.append(localizer.text("sidebar.favorite.accessibility"))
+        }
+        appendTrackingSummary(
+            ahead: tracking.ahead,
+            behind: tracking.behind,
+            to: &components
+        )
+        return components.joined(separator: ", ")
+    }
+
+    private func appendTrackingSummary(
+        ahead: Int,
+        behind: Int,
+        to lines: inout [String]
+    ) {
+        if behind > 0 {
+            lines.append(
+                localizer.text("sidebar.behind", arguments: ["count": String(behind)])
+            )
+        }
+        if ahead > 0 {
+            lines.append(
+                localizer.text("sidebar.ahead", arguments: ["count": String(ahead)])
+            )
+        }
+    }
+
     func outlineView(_ outlineView: NSOutlineView, shouldSelectItem item: Any) -> Bool {
-        (item as? SidebarNode)?.kind != .group
+        guard let kind = (item as? SidebarNode)?.kind else { return false }
+        return kind != .group && kind != .folder
     }
 }

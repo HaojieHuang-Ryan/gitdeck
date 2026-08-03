@@ -5,13 +5,14 @@
 "menu.openRepository" = "打开代码仓…";
 "menu.edit" = "编辑";
 "menu.copy" = "复制";
+"menu.scheduledFetchSettings" = "设置 {repository} 的定时 Fetch…";
 "menu.quit" = "退出 GitDeck";
 
 "tabs.add.tooltip" = "在当前窗口的新标签中打开另一个 Git 代码仓。例如：在 ~/Projects/web 旁加入 ~/Projects/api。";
 "tabs.close.accessibility" = "关闭代码仓标签";
 
-"gitIdentity.button.tooltip" = "修改全局或当前项目的 Git 姓名和邮箱。";
-"gitIdentity.button.accessibility" = "Git 身份设置";
+"gitIdentity.button.tooltip" = "打开 Git 身份与当前代码仓的定时 Fetch 设置。";
+"gitIdentity.button.accessibility" = "Git 身份与代码仓 Fetch 设置";
 "gitIdentity.menu.global" = "修改全局 Git 信息…";
 "gitIdentity.menu.repository" = "修改项目 Git 信息…";
 
@@ -39,13 +40,31 @@
 "sidebar.empty" = "暂无内容";
 "sidebar.current" = "当前";
 "sidebar.upstream" = "上游：{upstream}";
+"sidebar.ahead" = "领先：{count}";
+"sidebar.behind" = "落后：{count}";
 "sidebar.branchPreview.tooltip" = "双击只预览此分支的提交记录；要签出分支，请右键并选择“切换到这个分支”。";
+"sidebar.favorite.add" = "星标远程分支";
+"sidebar.favorite.remove" = "取消星标";
+"sidebar.favorite.tooltip" = "已星标远程分支";
+"sidebar.favorite.accessibility" = "已星标";
+
+"settings.scheduledFetch.title" = "定时 Fetch — {repository}";
+"settings.scheduledFetch.description" = "为 {repository} 单独设置自动 Fetch；启用状态和分钟间隔不会影响其他代码仓页签。";
+"settings.scheduledFetch.enabled" = "启用定时 Fetch";
+"settings.scheduledFetch.interval" = "每隔";
+"settings.scheduledFetch.interval.accessibility" = "定时 Fetch 间隔分钟数";
+"settings.scheduledFetch.minutes" = "分钟 Fetch 一次";
+"settings.scheduledFetch.next" = "下次 Fetch：";
+"settings.scheduledFetch.notScheduled" = "未启用";
+"settings.scheduledFetch.invalidInterval" = "请输入大于零的整数分钟数。";
 
 "table.summary" = "提交";
 "table.author" = "作者";
 "table.date" = "提交时间";
 "table.hash" = "Hash";
 "table.refs" = "引用";
+"table.commit.ahead" = "领先上游的提交";
+"table.commit.behind" = "落后上游的提交";
 
 "inspector.title" = "提交详情";
 "inspector.selectCommit" = "选择一条提交，查看元数据和变更文件摘要。";
@@ -87,6 +106,13 @@
 "status.savingGitIdentity" = "正在保存 Git 信息…";
 "status.globalGitIdentitySaved" = "全局 Git 信息已保存。";
 "status.repositoryGitIdentitySaved" = "项目 Git 信息已保存。";
+"status.scheduledFetchEnabled" = "已为 {repository} 启用定时 Fetch，下次 Fetch：{date}";
+"status.scheduledFetchDisabled" = "已关闭 {repository} 的定时 Fetch。";
+"status.scheduledFetchRunning" = "正在为 {repository} 执行定时 Fetch…";
+"status.scheduledFetchComplete" = "已完成 {repository} 的定时 Fetch。";
+"status.scheduledFetchFailed" = "定时 Fetch 未能更新 {repository}，已保留现有数据。";
+"status.remoteBranchFavoriteAdded" = "已星标 {branch}。";
+"status.remoteBranchFavoriteRemoved" = "已取消 {branch} 的星标。";
 
 "dialog.openRepository.title" = "打开 Git 代码仓";
 "dialog.choose" = "选择";
@@ -124,7 +150,11 @@
 "disabled.cleanWorktreeRequired" = "改写历史前，请先提交或暂存工作区修改。";
 "disabled.currentHead" = "当前 HEAD 已经属于这个分支。";
 "disabled.currentBranch" = "这个分支已经处于签出状态。";
+"disabled.branchCheckedOutInWorktree" = "这个分支已在另一个 Worktree 中签出。";
 "disabled.currentBranchRequired" = "请先切换到这个分支，再执行推送。";
+"disabled.rebaseCurrentBranchRequired" = "请先切换到这个分支，再执行 Rebase。";
+"disabled.noUpstream" = "请先为这个分支设置上游，再执行 Rebase。";
+"disabled.branchNotBehind" = "这个分支当前没有落后于上游。";
 "disabled.branchAlreadyCheckedOut" = "当前分支已经在这个 Worktree 中签出。";
 "disabled.remoteHead" = "远程 HEAD 指针不能创建为本地跟踪分支。";
 "disabled.multipleCommitsRequired" = "请至少选择两条提交后再压缩。";
@@ -137,6 +167,7 @@
 "disabled.dirtyWorktree" = "删除前请先提交、暂存或丢弃这个 Worktree 中的修改。";
 
 "warning.pushState" = "本地分支领先 {ahead} 条提交，落后 {behind} 条提交。";
+"warning.rebaseState" = "该分支领先 {ahead} 条提交、落后 {behind} 条提交；发生冲突时 Rebase 会暂停，需要手动解决。";
 "warning.publishedRewrite" = "这会改写可能已经发布的历史，之后推送可能需要使用 force-with-lease。";
 
 "command.cherryPick.title" = "Cherry-pick";
@@ -166,6 +197,9 @@
 "command.setUpstream.title" = "设置上游分支…";
 "command.setUpstream.description" = "选择默认 Pull 和 Push 使用的远程跟踪分支。";
 "command.setUpstream.example" = "让本地 main 跟踪 origin/main。";
+"command.rebaseUpstream.title" = "Rebase 到上游分支…";
+"command.rebaseUpstream.description" = "把 {branch} 移到 {upstream} 之上，在缺少的 {behind} 条上游提交之后重放 {ahead} 条本地提交。";
+"command.rebaseUpstream.example" = "从 origin/main 更新本地 main，并让本地提交继续位于最上方。";
 "command.push.title" = "推送到上游…";
 "command.push.description" = "把本地分支可达、但上游缺少的全部提交推送出去。";
 "command.push.example" = "把 main 的 6 条新提交推送到 origin/main。";
@@ -184,6 +218,9 @@
 "command.deleteWorktree.title" = "删除 Worktree…";
 "command.deleteWorktree.description" = "移除位于 {path} 的 Worktree，并删除其目录。";
 "command.deleteWorktree.example" = "功能分支合并后，删除干净的 hotfix Worktree。";
+"command.deleteLocalBranch.title" = "删除本地分支…";
+"command.deleteLocalBranch.description" = "删除本地分支 {name}；尚未完整合并时 Git 会拒绝执行。";
+"command.deleteLocalBranch.example" = "删除已合并的本地功能分支，同时保留远程分支。";
 "command.deleteTag.title" = "删除标签…";
 "command.deleteTag.description" = "从当前代码仓删除本地标签 {name}。";
 "command.deleteTag.example" = "删除名称错误的本地发布标签。";
@@ -201,10 +238,12 @@
 "result.createWorktreeForBranch" = "已在 {path} 为 {branch} 创建 Worktree。";
 "result.switchBranch" = "已切换到 {branch}。";
 "result.setUpstream" = "{branch} 现在跟踪 {upstream}。";
+"result.rebaseUpstream" = "已将 {branch} Rebase 到 {upstream}。";
 "result.trackRemoteBranch" = "本地分支 {name} 现在跟踪 {upstream}。";
 "result.removeLatestKeepChanges" = "已移除最近提交，文件修改仍保留在工作区。";
 "result.squashSelected" = "已压缩所选的 {count} 条提交。";
 "result.deleteWorktree" = "已删除位于 {path} 的 Worktree。";
+"result.deleteLocalBranch" = "已删除本地分支 {name}。";
 "result.deleteTag" = "已删除本地标签 {name}。";
 "result.deleteRemoteBranch" = "已删除远程分支 {remote}/{branch}。";
 
@@ -222,6 +261,8 @@
 "error.invalidRevision" = "分支或版本 {revision} 不存在。";
 "error.unsupportedCommand" = "演示版不支持命令 {command}。";
 "error.noUpstream" = "当前分支没有上游，请先设置上游分支。";
+"error.rebaseCurrentBranchRequired" = "分支 {branch} 已不再是当前分支，请切换后再执行 Rebase。";
+"error.branchNotBehind" = "分支 {branch} 已不再落后于上游。";
 "error.noHead" = "这个代码仓还没有 HEAD 提交。";
 "error.latestCommitOnly" = "改写历史前，请选择最近一条提交。";
 "error.parentRequired" = "提交 {oid} 没有父提交。";
@@ -234,6 +275,8 @@
 "error.referenceNotFound" = "Git 引用 {name} 已不存在。";
 "error.worktreeNotFound" = "Worktree {path} 已不在注册列表中。";
 "error.currentWorktree" = "不能删除当前 Worktree。";
+"error.currentBranch" = "不能删除当前分支。";
+"error.branchCheckedOutInWorktree" = "分支 {name} 已在另一个 Worktree 中签出。";
 "error.lockedWorktree" = "Worktree {path} 已锁定。";
 "error.prunableWorktree" = "Worktree {path} 的目录已缺失，请先用 Git 清理记录。";
 "error.dirtyWorktree" = "Worktree {path} 存在修改，不能删除。";

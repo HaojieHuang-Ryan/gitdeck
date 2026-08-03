@@ -1,5 +1,13 @@
 import AppKit
 
+enum AppLaunchOptions {
+    static let headlessSmokeArgument = "--gitdeck-headless-smoke"
+
+    static var isHeadlessSmoke: Bool {
+        CommandLine.arguments.contains(headlessSmokeArgument)
+    }
+}
+
 final class AppDelegate: NSObject, NSApplicationDelegate {
     private let localizer = Localizer()
     private var mainWindowController: MainWindowController?
@@ -14,17 +22,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         mainWindowController = controller
         buildMainMenu()
 
-        controller.showWindow(nil)
-        NSApp.activate(ignoringOtherApps: true)
+        if !AppLaunchOptions.isHeadlessSmoke {
+            controller.showWindow(nil)
+            NSApp.activate(ignoringOtherApps: true)
+        }
 
         let commandLinePaths = CommandLine.arguments.dropFirst().filter {
-            !$0.hasPrefix("-psn_")
+            !$0.hasPrefix("-psn_") && $0 != AppLaunchOptions.headlessSmokeArgument
         }
         let repositoryPaths = pendingRepositoryPaths + commandLinePaths
         pendingRepositoryPaths.removeAll()
         if !repositoryPaths.isEmpty {
             controller.loadRepositories(paths: repositoryPaths)
-        } else {
+        } else if !AppLaunchOptions.isHeadlessSmoke {
             DispatchQueue.main.async { [weak self, weak controller] in
                 guard let self, let controller, !self.receivedOpenRequest else { return }
                 controller.openRepository(nil)
