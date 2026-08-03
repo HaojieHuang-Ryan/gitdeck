@@ -104,6 +104,7 @@ final class RepositorySession {
     var followsCurrentBranch = true
     var selectedOid: String?
     var filterQuery = ""
+    var authorFilter: String?
 
     init(info: RepositoryInfo, snapshot: RepositorySnapshot) {
         self.info = info

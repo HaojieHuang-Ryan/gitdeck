@@ -4,7 +4,10 @@
 "menu.file" = "文件";
 "menu.openRepository" = "打开代码仓…";
 "menu.edit" = "编辑";
+"menu.cut" = "剪切";
 "menu.copy" = "复制";
+"menu.paste" = "粘贴";
+"menu.selectAll" = "全选";
 "menu.scheduledFetchSettings" = "设置 {repository} 的定时 Fetch…";
 "menu.disabledReason" = "不可用：{reason}";
 "menu.quit" = "退出 GitDeck";
@@ -35,8 +38,17 @@
 "toolbar.newBranch.tooltip" = "在 HEAD 新建本地分支。例如：feature/login。";
 "toolbar.newWorktree.tooltip" = "在独立目录中创建一个分支工作区。";
 "toolbar.language.tooltip" = "在简体中文和英文之间切换演示界面。";
-"toolbar.search.placeholder" = "筛选提交信息、作者、Hash 或引用";
-"toolbar.search.tooltip" = "筛选当前窗口已经加载的提交。";
+"toolbar.search.placeholder" = "搜索分支、Worktree、提交或提交者";
+"toolbar.search.tooltip" = "筛选已加载提交，并在分类下拉框中选择分支、Worktree、提交或提交者；分支和 Worktree 支持贪心匹配。";
+"search.results.accessibility" = "分类搜索结果";
+"search.results.branches" = "分支";
+"search.results.worktrees" = "Worktree";
+"search.results.commits" = "提交";
+"search.results.authors" = "提交者";
+"search.results.empty" = "没有匹配结果";
+"search.result.localBranch" = "本地分支";
+"search.result.remoteBranch" = "远程分支";
+"search.result.authorCount" = "{count} 条提交";
 
 "sidebar.localBranches" = "本地分支";
 "sidebar.remoteBranches" = "远程分支";

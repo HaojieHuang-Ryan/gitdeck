@@ -84,9 +84,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let editMenuItem = NSMenuItem()
         let editMenu = NSMenu(title: localizer.text("menu.edit"))
         editMenu.addItem(
+            withTitle: localizer.text("menu.cut"),
+            action: #selector(NSText.cut(_:)),
+            keyEquivalent: "x"
+        )
+        editMenu.addItem(
             withTitle: localizer.text("menu.copy"),
             action: #selector(NSText.copy(_:)),
             keyEquivalent: "c"
+        )
+        editMenu.addItem(
+            withTitle: localizer.text("menu.paste"),
+            action: #selector(NSText.paste(_:)),
+            keyEquivalent: "v"
+        )
+        editMenu.addItem(
+            withTitle: localizer.text("menu.selectAll"),
+            action: #selector(NSText.selectAll(_:)),
+            keyEquivalent: "a"
         )
         editMenuItem.submenu = editMenu
         mainMenu.addItem(editMenuItem)

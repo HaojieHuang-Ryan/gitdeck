@@ -4,7 +4,10 @@
 "menu.file" = "File";
 "menu.openRepository" = "Open Repository…";
 "menu.edit" = "Edit";
+"menu.cut" = "Cut";
 "menu.copy" = "Copy";
+"menu.paste" = "Paste";
+"menu.selectAll" = "Select All";
 "menu.scheduledFetchSettings" = "Scheduled Fetch Settings for {repository}…";
 "menu.disabledReason" = "Unavailable: {reason}";
 "menu.quit" = "Quit GitDeck";
@@ -35,8 +38,17 @@
 "toolbar.newBranch.tooltip" = "Create a local branch at HEAD. Example: feature/login.";
 "toolbar.newWorktree.tooltip" = "Create a branch in a separate working directory.";
 "toolbar.language.tooltip" = "Switch the demo between English and Simplified Chinese.";
-"toolbar.search.placeholder" = "Filter commit message, author, hash, or ref";
-"toolbar.search.tooltip" = "Filter the commits already loaded in this window.";
+"toolbar.search.placeholder" = "Search branches, worktrees, commits, or authors";
+"toolbar.search.tooltip" = "Filter loaded commits and choose a branch, worktree, commit, or author from categorized results; branches and worktrees support greedy matching.";
+"search.results.accessibility" = "Categorized search results";
+"search.results.branches" = "BRANCHES";
+"search.results.worktrees" = "WORKTREES";
+"search.results.commits" = "COMMITS";
+"search.results.authors" = "AUTHORS";
+"search.results.empty" = "No matching results";
+"search.result.localBranch" = "Local branch";
+"search.result.remoteBranch" = "Remote branch";
+"search.result.authorCount" = "{count} commits";
 
 "sidebar.localBranches" = "LOCAL BRANCHES";
 "sidebar.remoteBranches" = "REMOTE BRANCHES";

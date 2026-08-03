@@ -36,6 +36,114 @@ private struct SidebarScrollAnchor {
     let fallbackOriginY: CGFloat
 }
 
+private enum SearchResultsLayout {
+    static let maximumItemsPerCategory = 12
+    static let panelWidth: CGFloat = 520
+    static let maximumPanelHeight: CGFloat = 420
+    static let headerRowHeight: CGFloat = 32
+    static let itemRowHeight: CGFloat = 42
+}
+
+private enum SearchResultCategory: CaseIterable, Hashable {
+    case branches
+    case worktrees
+    case commits
+    case authors
+}
+
+private enum SearchResultAction {
+    case revealSidebar(node: SidebarNode, ancestors: [SidebarNode])
+    case openWorktree(node: SidebarNode, ancestors: [SidebarNode], path: String)
+    case selectCommit(oid: String)
+    case filterAuthor(String)
+}
+
+private struct NormalizedSearchValue {
+    let text: String
+    let scalars: [Unicode.Scalar]
+
+    init(_ value: String) {
+        text = value.lowercased()
+        scalars = Array(text.unicodeScalars)
+    }
+}
+
+private struct SearchIndexEntry {
+    let title: String
+    let detail: String
+    let values: [NormalizedSearchValue]
+    let action: SearchResultAction
+}
+
+private enum SearchResultRow {
+    case header(String)
+    case item(SearchIndexEntry)
+    case empty(String)
+}
+
+private struct SearchMatchScore {
+    let category: Int
+    let gaps: Int
+    let start: Int
+    let candidateLength: Int
+
+    func isBetter(than other: SearchMatchScore) -> Bool {
+        if category != other.category {
+            return category < other.category
+        }
+        if gaps != other.gaps {
+            return gaps < other.gaps
+        }
+        if start != other.start {
+            return start < other.start
+        }
+        return candidateLength < other.candidateLength
+    }
+}
+
+private final class SearchResultCellView: NSTableCellView {
+    let titleLabel = NSTextField(labelWithString: "")
+    let detailLabel = NSTextField(labelWithString: "")
+    let separator = NSBox()
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        titleLabel.maximumNumberOfLines = 1
+        titleLabel.lineBreakMode = .byTruncatingMiddle
+        detailLabel.maximumNumberOfLines = 1
+        detailLabel.lineBreakMode = .byTruncatingMiddle
+        detailLabel.textColor = .secondaryLabelColor
+        let stack = NSStackView(views: [titleLabel, detailLabel])
+        stack.orientation = .vertical
+        stack.alignment = .leading
+        stack.spacing = 1
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        separator.boxType = .custom
+        separator.borderWidth = 0
+        separator.fillColor = NSColor.labelColor.withAlphaComponent(0.32)
+        separator.translatesAutoresizingMaskIntoConstraints = false
+        textField = titleLabel
+        addSubview(stack)
+        addSubview(separator)
+        NSLayoutConstraint.activate([
+            stack.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 9),
+            stack.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -8),
+            stack.centerYAnchor.constraint(equalTo: centerYAnchor),
+            titleLabel.widthAnchor.constraint(equalTo: stack.widthAnchor),
+            detailLabel.widthAnchor.constraint(equalTo: stack.widthAnchor),
+            separator.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 8),
+            separator.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -8),
+            separator.topAnchor.constraint(equalTo: topAnchor),
+            separator.heightAnchor.constraint(equalToConstant: 1)
+        ])
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) is unavailable")
+    }
+}
+
 private struct ScheduledFetchTarget {
     let sessionID: UUID
     let repositoryName: String
@@ -65,6 +173,8 @@ final class MainWindowController: NSWindowController {
     private var activeSessionID: UUID?
     private var visibleCommits: [CommitSummary] = []
     private var sidebarRoots: [SidebarNode] = []
+    private var searchIndex: [SearchResultCategory: [SearchIndexEntry]] = [:]
+    private var searchResultRows: [SearchResultRow] = []
     private var isBusy = false
     private var renderedSessionID: UUID?
     private var sidebarViewStates: [UUID: SidebarViewState] = [:]
@@ -103,6 +213,9 @@ final class MainWindowController: NSWindowController {
     private let languageButton = NSButton()
     private let gitIdentityButton = NSButton()
     private let searchField = NSSearchField()
+    private let searchResultsPanel = NSBox()
+    private let searchResultsTable = NSTableView()
+    private var searchResultsHeightConstraint: NSLayoutConstraint?
     private let statusLabel = NSTextField(labelWithString: "")
     private let progressIndicator = NSProgressIndicator()
     private let commitTable = ContextTableView()
@@ -161,14 +274,22 @@ final class MainWindowController: NSWindowController {
         let topBar = makeTopBar()
         let splitView = makeSplitView()
         let bottomBar = makeBottomBar()
+        configureSearchResultsPanel()
         repositoryTabBar.translatesAutoresizingMaskIntoConstraints = false
         topBar.translatesAutoresizingMaskIntoConstraints = false
         splitView.translatesAutoresizingMaskIntoConstraints = false
         bottomBar.translatesAutoresizingMaskIntoConstraints = false
+        searchResultsPanel.translatesAutoresizingMaskIntoConstraints = false
         content.addSubview(repositoryTabBar)
         content.addSubview(topBar)
         content.addSubview(splitView)
         content.addSubview(bottomBar)
+        content.addSubview(searchResultsPanel)
+
+        let searchResultsHeightConstraint = searchResultsPanel.heightAnchor.constraint(
+            equalToConstant: SearchResultsLayout.itemRowHeight
+        )
+        self.searchResultsHeightConstraint = searchResultsHeightConstraint
 
         NSLayoutConstraint.activate([
             repositoryTabBar.topAnchor.constraint(equalTo: content.topAnchor),
@@ -189,7 +310,13 @@ final class MainWindowController: NSWindowController {
             bottomBar.leadingAnchor.constraint(equalTo: content.leadingAnchor),
             bottomBar.trailingAnchor.constraint(equalTo: content.trailingAnchor),
             bottomBar.bottomAnchor.constraint(equalTo: content.bottomAnchor),
-            bottomBar.heightAnchor.constraint(equalToConstant: 30)
+            bottomBar.heightAnchor.constraint(equalToConstant: 30),
+
+            searchResultsPanel.topAnchor.constraint(equalTo: topBar.bottomAnchor, constant: 2),
+            searchResultsPanel.trailingAnchor.constraint(equalTo: searchField.trailingAnchor),
+            searchResultsPanel.widthAnchor.constraint(equalToConstant: SearchResultsLayout.panelWidth),
+            searchResultsPanel.leadingAnchor.constraint(greaterThanOrEqualTo: content.leadingAnchor, constant: 14),
+            searchResultsHeightConstraint
         ])
 
         commitTable.contextMenuProvider = { [weak self] row in
@@ -310,6 +437,7 @@ final class MainWindowController: NSWindowController {
 
         searchField.target = self
         searchField.action = #selector(searchChanged(_:))
+        searchField.delegate = self
         searchField.sendsSearchStringImmediately = true
         searchField.controlSize = .large
         searchField.font = .systemFont(ofSize: 14)
@@ -351,6 +479,46 @@ final class MainWindowController: NSWindowController {
         }
         fetchControl.heightAnchor.constraint(equalTo: searchField.heightAnchor).isActive = true
         return visual
+    }
+
+    private func configureSearchResultsPanel() {
+        searchResultsPanel.boxType = .custom
+        searchResultsPanel.titlePosition = .noTitle
+        searchResultsPanel.cornerRadius = 8
+        searchResultsPanel.borderWidth = 1
+        searchResultsPanel.borderColor = .separatorColor
+        searchResultsPanel.fillColor = .windowBackgroundColor
+        searchResultsPanel.contentViewMargins = .zero
+        searchResultsPanel.isHidden = true
+
+        let column = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("searchResult"))
+        column.resizingMask = .autoresizingMask
+        searchResultsTable.addTableColumn(column)
+        searchResultsTable.headerView = nil
+        searchResultsTable.intercellSpacing = .zero
+        searchResultsTable.columnAutoresizingStyle = .lastColumnOnlyAutoresizingStyle
+        searchResultsTable.backgroundColor = .clear
+        searchResultsTable.selectionHighlightStyle = .regular
+        searchResultsTable.allowsEmptySelection = true
+        searchResultsTable.dataSource = self
+        searchResultsTable.delegate = self
+        searchResultsTable.target = self
+        searchResultsTable.action = #selector(searchResultActivated(_:))
+
+        let scrollView = NSScrollView()
+        scrollView.documentView = searchResultsTable
+        scrollView.hasVerticalScroller = true
+        scrollView.autohidesScrollers = true
+        scrollView.drawsBackground = false
+        scrollView.translatesAutoresizingMaskIntoConstraints = false
+        guard let panelContent = searchResultsPanel.contentView else { return }
+        panelContent.addSubview(scrollView)
+        NSLayoutConstraint.activate([
+            scrollView.leadingAnchor.constraint(equalTo: panelContent.leadingAnchor),
+            scrollView.trailingAnchor.constraint(equalTo: panelContent.trailingAnchor),
+            scrollView.topAnchor.constraint(equalTo: panelContent.topAnchor),
+            scrollView.bottomAnchor.constraint(equalTo: panelContent.bottomAnchor)
+        ])
     }
 
     private func configureToolbarButton(_ button: NSButton, symbol: String, action: Selector) {
@@ -1100,6 +1268,8 @@ final class MainWindowController: NSWindowController {
         addRepositoryTabButton.setAccessibilityLabel(localizer.text("tabs.add.tooltip"))
         searchField.placeholderString = localizer.text("toolbar.search.placeholder")
         searchField.toolTip = localizer.text("toolbar.search.tooltip")
+        searchField.setAccessibilityLabel(localizer.text("toolbar.search.placeholder"))
+        searchResultsTable.setAccessibilityLabel(localizer.text("search.results.accessibility"))
 
         summaryColumn.title = localizer.text("table.summary")
         authorColumn.title = localizer.text("table.author")
@@ -1126,6 +1296,7 @@ final class MainWindowController: NSWindowController {
         rebuildSidebar()
         commitTable.reloadData()
         rebuildRepositoryTabs()
+        updateSearchResults(for: searchField.stringValue)
     }
 
     private func setButton(_ button: NSButton, titleKey: String, tooltipKey: String) {
@@ -1275,10 +1446,12 @@ final class MainWindowController: NSWindowController {
         guard let session = activeSession else {
             visibleCommits = []
             sidebarRoots = []
+            searchIndex = [:]
             renderedSessionID = nil
             searchField.stringValue = ""
             commitTable.reloadData()
             sidebarOutline.reloadData()
+            hideSearchResults()
             showInspectorEmptyState()
             statusLabel.stringValue = localizer.text("status.ready")
             updateControlState()
@@ -1369,21 +1542,30 @@ final class MainWindowController: NSWindowController {
         sidebarOutline.isEnabled = hasRepository && !isBusy
         commitTable.isEnabled = hasRepository && !isBusy
         rebuildRepositoryTabs()
+        if hasRepository && !isBusy {
+            updateSearchResults(for: searchField.stringValue)
+        } else {
+            hideSearchResults()
+        }
     }
 
     @objc private func searchChanged(_ sender: NSSearchField) {
         activeSession?.filterQuery = sender.stringValue
+        activeSession?.authorFilter = nil
         applyFilter(sender.stringValue)
         if sender.stringValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             updateRepositoryStatus()
         } else {
             updateFilteredStatus()
         }
+        updateSearchResults(for: sender.stringValue)
     }
 
     private func applyFilter(_ query: String) {
         let normalized = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        if normalized.isEmpty {
+        if let author = activeSession?.authorFilter {
+            visibleCommits = allCommits.filter { $0.author == author }
+        } else if normalized.isEmpty {
             visibleCommits = allCommits
         } else {
             visibleCommits = allCommits.filter { commit in
@@ -1926,6 +2108,7 @@ final class MainWindowController: NSWindowController {
         saveRenderedSidebarState()
         guard let snapshot, let sessionID = activeSessionID else {
             sidebarRoots = []
+            searchIndex = [:]
             renderedSessionID = nil
             sidebarOutline.reloadData()
             return
@@ -1991,6 +2174,7 @@ final class MainWindowController: NSWindowController {
                 children: worktrees
             )
         ]
+        rebuildSearchIndex()
         sidebarOutline.reloadData()
         if let state = sidebarViewStates[sessionID] {
             restoreSidebarExpansion(nodeIDs: state.expandedNodeIDs)
@@ -2127,6 +2311,352 @@ final class MainWindowController: NSWindowController {
     private func flattenedSidebarNodes(_ nodes: [SidebarNode]) -> [SidebarNode] {
         nodes.flatMap { node in
             [node] + flattenedSidebarNodes(node.children)
+        }
+    }
+
+    private func rebuildSearchIndex() {
+        var index: [SearchResultCategory: [SearchIndexEntry]] = [:]
+
+        func appendSidebarEntries(from nodes: [SidebarNode], ancestors: [SidebarNode]) {
+            for node in nodes {
+                if node.kind == .branch, let reference = node.reference {
+                    let detailKey = reference.kind == "local"
+                        ? "search.result.localBranch"
+                        : "search.result.remoteBranch"
+                    index[.branches, default: []].append(
+                        SearchIndexEntry(
+                            title: reference.name,
+                            detail: localizer.text(detailKey),
+                            values: [NormalizedSearchValue(reference.name)],
+                            action: .revealSidebar(node: node, ancestors: ancestors)
+                        )
+                    )
+                } else if node.kind == .worktree, let worktree = node.worktree {
+                    let name = worktree.branch
+                        ?? URL(fileURLWithPath: worktree.path).lastPathComponent
+                    index[.worktrees, default: []].append(
+                        SearchIndexEntry(
+                            title: name,
+                            detail: worktree.path,
+                            values: [
+                                NormalizedSearchValue(name),
+                                NormalizedSearchValue(worktree.path)
+                            ],
+                            action: .openWorktree(
+                                node: node,
+                                ancestors: ancestors,
+                                path: worktree.path
+                            )
+                        )
+                    )
+                }
+                if !node.children.isEmpty {
+                    appendSidebarEntries(
+                        from: node.children,
+                        ancestors: ancestors + [node]
+                    )
+                }
+            }
+        }
+
+        appendSidebarEntries(from: sidebarRoots, ancestors: [])
+
+        var authorCounts: [String: Int] = [:]
+        for commit in allCommits {
+            index[.commits, default: []].append(
+                SearchIndexEntry(
+                    title: commit.summary,
+                    detail: "\(commit.shortOid) · \(commit.author)",
+                    values: [
+                        NormalizedSearchValue(commit.summary),
+                        NormalizedSearchValue(commit.author),
+                        NormalizedSearchValue(commit.oid),
+                        NormalizedSearchValue(commit.shortOid),
+                        NormalizedSearchValue(commit.decorations)
+                    ],
+                    action: .selectCommit(oid: commit.oid)
+                )
+            )
+            authorCounts[commit.author, default: 0] += 1
+        }
+
+        for (author, count) in authorCounts.sorted(by: {
+            $0.key.localizedStandardCompare($1.key) == .orderedAscending
+        }) {
+            index[.authors, default: []].append(
+                SearchIndexEntry(
+                    title: author,
+                    detail: localizer.text(
+                        "search.result.authorCount",
+                        arguments: ["count": String(count)]
+                    ),
+                    values: [NormalizedSearchValue(author)],
+                    action: .filterAuthor(author)
+                )
+            )
+        }
+
+        searchIndex = index
+    }
+
+    private func updateSearchResults(for query: String) {
+        let normalizedQuery = query
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased()
+        guard repositoryInfo != nil, !isBusy, !normalizedQuery.isEmpty else {
+            hideSearchResults()
+            return
+        }
+        let queryScalars = Array(normalizedQuery.unicodeScalars)
+        var rows: [SearchResultRow] = []
+
+        for category in SearchResultCategory.allCases {
+            let ranked = rankedSearchEntries(
+                in: category,
+                query: normalizedQuery,
+                queryScalars: queryScalars
+            )
+            guard ranked.totalCount > 0 else { continue }
+            rows.append(
+                .header("\(searchCategoryTitle(category)) (\(ranked.totalCount))")
+            )
+            rows.append(contentsOf: ranked.entries.map(SearchResultRow.item))
+        }
+
+        if rows.isEmpty {
+            rows = [.empty(localizer.text("search.results.empty"))]
+        }
+        searchResultRows = rows
+        searchResultsTable.reloadData()
+        searchResultsTable.deselectAll(nil)
+        searchResultsTable.scrollRowToVisible(0)
+        let contentHeight = rows.reduce(CGFloat.zero) { height, row in
+            switch row {
+            case .header:
+                height + SearchResultsLayout.headerRowHeight
+            case .item, .empty:
+                height + SearchResultsLayout.itemRowHeight
+            }
+        }
+        searchResultsHeightConstraint?.constant = min(
+            SearchResultsLayout.maximumPanelHeight,
+            max(SearchResultsLayout.itemRowHeight, contentHeight + 2)
+        )
+        searchResultsPanel.isHidden = false
+    }
+
+    private func rankedSearchEntries(
+        in category: SearchResultCategory,
+        query: String,
+        queryScalars: [Unicode.Scalar]
+    ) -> (entries: [SearchIndexEntry], totalCount: Int) {
+        let allowsSubsequence = category == .branches || category == .worktrees
+        var ranked: [(entry: SearchIndexEntry, score: SearchMatchScore)] = []
+        var totalCount = 0
+
+        for entry in searchIndex[category] ?? [] {
+            guard let score = bestSearchScore(
+                for: entry,
+                query: query,
+                queryScalars: queryScalars,
+                allowsSubsequence: allowsSubsequence
+            ) else {
+                continue
+            }
+            totalCount += 1
+            let insertionIndex = ranked.firstIndex {
+                score.isBetter(than: $0.score)
+            } ?? ranked.endIndex
+            guard insertionIndex < SearchResultsLayout.maximumItemsPerCategory else {
+                continue
+            }
+            ranked.insert((entry, score), at: insertionIndex)
+            if ranked.count > SearchResultsLayout.maximumItemsPerCategory {
+                ranked.removeLast()
+            }
+        }
+        return (ranked.map(\.entry), totalCount)
+    }
+
+    private func bestSearchScore(
+        for entry: SearchIndexEntry,
+        query: String,
+        queryScalars: [Unicode.Scalar],
+        allowsSubsequence: Bool
+    ) -> SearchMatchScore? {
+        var bestScore: SearchMatchScore?
+        for value in entry.values {
+            guard let score = searchMatchScore(
+                query: query,
+                queryScalars: queryScalars,
+                candidate: value,
+                allowsSubsequence: allowsSubsequence
+            ) else {
+                continue
+            }
+            if let currentBest = bestScore {
+                if score.isBetter(than: currentBest) {
+                    bestScore = score
+                }
+            } else {
+                bestScore = score
+            }
+        }
+        return bestScore
+    }
+
+    private func searchMatchScore(
+        query: String,
+        queryScalars: [Unicode.Scalar],
+        candidate: NormalizedSearchValue,
+        allowsSubsequence: Bool
+    ) -> SearchMatchScore? {
+        if candidate.text == query {
+            return SearchMatchScore(
+                category: 0,
+                gaps: 0,
+                start: 0,
+                candidateLength: candidate.scalars.count
+            )
+        }
+        if candidate.text.hasPrefix(query) {
+            return SearchMatchScore(
+                category: 1,
+                gaps: 0,
+                start: 0,
+                candidateLength: candidate.scalars.count
+            )
+        }
+        if let range = candidate.text.range(of: query) {
+            return SearchMatchScore(
+                category: 2,
+                gaps: 0,
+                start: candidate.text.distance(
+                    from: candidate.text.startIndex,
+                    to: range.lowerBound
+                ),
+                candidateLength: candidate.scalars.count
+            )
+        }
+        guard allowsSubsequence else { return nil }
+
+        var queryIndex = 0
+        var firstMatchIndex = 0
+        var previousMatchIndex = 0
+        var gaps = 0
+        for (candidateIndex, scalar) in candidate.scalars.enumerated() {
+            guard scalar == queryScalars[queryIndex] else { continue }
+            if queryIndex == 0 {
+                firstMatchIndex = candidateIndex
+            } else {
+                gaps += candidateIndex - previousMatchIndex - 1
+            }
+            previousMatchIndex = candidateIndex
+            queryIndex += 1
+            if queryIndex == queryScalars.count {
+                return SearchMatchScore(
+                    category: 3,
+                    gaps: gaps,
+                    start: firstMatchIndex,
+                    candidateLength: candidate.scalars.count
+                )
+            }
+        }
+        return nil
+    }
+
+    private func searchCategoryTitle(_ category: SearchResultCategory) -> String {
+        switch category {
+        case .branches:
+            localizer.text("search.results.branches")
+        case .worktrees:
+            localizer.text("search.results.worktrees")
+        case .commits:
+            localizer.text("search.results.commits")
+        case .authors:
+            localizer.text("search.results.authors")
+        }
+    }
+
+    private func hideSearchResults() {
+        searchResultsPanel.isHidden = true
+        searchResultRows = []
+        searchResultsTable.reloadData()
+    }
+
+    private func moveSearchResultSelection(by offset: Int) {
+        let selectableRows = searchResultRows.indices.filter { index in
+            if case .item = searchResultRows[index] {
+                return true
+            }
+            return false
+        }
+        guard !selectableRows.isEmpty else { return }
+        let currentRow = searchResultsTable.selectedRow
+        let targetRow: Int
+        if let currentIndex = selectableRows.firstIndex(of: currentRow) {
+            let targetIndex = (currentIndex + offset + selectableRows.count)
+                % selectableRows.count
+            targetRow = selectableRows[targetIndex]
+        } else {
+            targetRow = offset < 0 ? selectableRows[selectableRows.count - 1] : selectableRows[0]
+        }
+        searchResultsTable.selectRowIndexes(
+            IndexSet(integer: targetRow),
+            byExtendingSelection: false
+        )
+        searchResultsTable.scrollRowToVisible(targetRow)
+    }
+
+    @objc private func searchResultActivated(_ sender: NSTableView) {
+        let row = sender.clickedRow >= 0 ? sender.clickedRow : sender.selectedRow
+        activateSearchResult(at: row)
+    }
+
+    private func activateSearchResult(at row: Int) {
+        guard searchResultRows.indices.contains(row),
+              case let .item(entry) = searchResultRows[row] else {
+            return
+        }
+        hideSearchResults()
+        switch entry.action {
+        case let .revealSidebar(node, ancestors):
+            revealSidebar(node: node, ancestors: ancestors)
+        case let .openWorktree(node, ancestors, path):
+            revealSidebar(node: node, ancestors: ancestors)
+            NSWorkspace.shared.open(URL(fileURLWithPath: path))
+        case let .selectCommit(oid):
+            selectVisibleCommit(oid: oid)
+        case let .filterAuthor(author):
+            filterCommits(by: author)
+        }
+    }
+
+    private func revealSidebar(node: SidebarNode, ancestors: [SidebarNode]) {
+        ancestors.forEach { sidebarOutline.expandItem($0) }
+        sidebarOutline.layoutSubtreeIfNeeded()
+        let row = sidebarOutline.row(forItem: node)
+        guard row >= 0 else { return }
+        sidebarOutline.selectRowIndexes(IndexSet(integer: row), byExtendingSelection: false)
+        sidebarOutline.scrollRowToVisible(row)
+    }
+
+    private func selectVisibleCommit(oid: String) {
+        guard let row = visibleCommits.firstIndex(where: { $0.oid == oid }) else { return }
+        commitTable.selectRowIndexes(IndexSet(integer: row), byExtendingSelection: false)
+        commitTable.scrollRowToVisible(row)
+        loadSelectedCommit()
+    }
+
+    private func filterCommits(by author: String) {
+        searchField.stringValue = author
+        searchField.currentEditor()?.string = author
+        activeSession?.filterQuery = author
+        activeSession?.authorFilter = author
+        applyFilter(author)
+        updateFilteredStatus()
+        if let commit = visibleCommits.first(where: { $0.author == author }) {
+            selectVisibleCommit(oid: commit.oid)
         }
     }
 
@@ -2849,14 +3379,18 @@ extension MainWindowController: NSSplitViewDelegate {
 
 extension MainWindowController: NSTableViewDataSource, NSTableViewDelegate {
     func numberOfRows(in tableView: NSTableView) -> Int {
-        visibleCommits.count
+        tableView === searchResultsTable ? searchResultRows.count : visibleCommits.count
     }
 
     func tableView(
         _ tableView: NSTableView,
         rowViewForRow row: Int
     ) -> NSTableRowView? {
-        guard row >= 0, row < visibleCommits.count else { return nil }
+        guard tableView === commitTable,
+              row >= 0,
+              row < visibleCommits.count else {
+            return nil
+        }
         let commit = visibleCommits[row]
         let rowView = CommitTableRowView()
         rowView.selectionHighlightStyle = .regular
@@ -2880,7 +3414,15 @@ extension MainWindowController: NSTableViewDataSource, NSTableViewDelegate {
         viewFor tableColumn: NSTableColumn?,
         row: Int
     ) -> NSView? {
-        guard row >= 0, row < visibleCommits.count, let tableColumn else { return nil }
+        if tableView === searchResultsTable {
+            return searchResultView(for: row)
+        }
+        guard tableView === commitTable,
+              row >= 0,
+              row < visibleCommits.count,
+              let tableColumn else {
+            return nil
+        }
         let commit = visibleCommits[row]
         let identifier = tableColumn.identifier
         let cell: NSTableCellView
@@ -2933,7 +3475,83 @@ extension MainWindowController: NSTableViewDataSource, NSTableViewDelegate {
     }
 
     func tableViewSelectionDidChange(_ notification: Notification) {
+        guard let tableView = notification.object as? NSTableView,
+              tableView === commitTable else {
+            return
+        }
         loadSelectedCommit()
+    }
+
+    func tableView(_ tableView: NSTableView, heightOfRow row: Int) -> CGFloat {
+        guard tableView === searchResultsTable,
+              searchResultRows.indices.contains(row) else {
+            return tableView.rowHeight
+        }
+        if case .header = searchResultRows[row] {
+            return SearchResultsLayout.headerRowHeight
+        }
+        return SearchResultsLayout.itemRowHeight
+    }
+
+    func tableView(_ tableView: NSTableView, shouldSelectRow row: Int) -> Bool {
+        guard tableView === searchResultsTable,
+              searchResultRows.indices.contains(row) else {
+            return true
+        }
+        if case .item = searchResultRows[row] {
+            return true
+        }
+        return false
+    }
+
+    private func searchResultView(for row: Int) -> NSView? {
+        guard searchResultRows.indices.contains(row) else { return nil }
+        let identifier = NSUserInterfaceItemIdentifier("SearchResultCell")
+        let cell: SearchResultCellView
+        if let reused = searchResultsTable.makeView(
+            withIdentifier: identifier,
+            owner: self
+        ) as? SearchResultCellView {
+            cell = reused
+        } else {
+            cell = SearchResultCellView(frame: .zero)
+            cell.identifier = identifier
+        }
+
+        switch searchResultRows[row] {
+        case let .header(title):
+            cell.titleLabel.stringValue = title
+            cell.titleLabel.font = .systemFont(ofSize: 12.5, weight: .bold)
+            cell.titleLabel.textColor = .labelColor
+            cell.detailLabel.isHidden = true
+            cell.separator.isHidden = row == 0
+            cell.toolTip = nil
+            cell.setAccessibilityLabel(title)
+            cell.setAccessibilityHelp(nil)
+        case let .item(entry):
+            cell.titleLabel.stringValue = entry.title
+            cell.titleLabel.font = .systemFont(ofSize: 12, weight: .medium)
+            cell.titleLabel.textColor = .labelColor
+            cell.detailLabel.stringValue = entry.detail
+            cell.detailLabel.font = .systemFont(ofSize: 10.5)
+            cell.detailLabel.isHidden = false
+            cell.separator.isHidden = true
+            cell.toolTip = [entry.title, entry.detail]
+                .filter { !$0.isEmpty }
+                .joined(separator: "\n")
+            cell.setAccessibilityLabel(entry.title)
+            cell.setAccessibilityHelp(entry.detail)
+        case let .empty(title):
+            cell.titleLabel.stringValue = title
+            cell.titleLabel.font = .systemFont(ofSize: 12)
+            cell.titleLabel.textColor = .secondaryLabelColor
+            cell.detailLabel.isHidden = true
+            cell.separator.isHidden = true
+            cell.toolTip = nil
+            cell.setAccessibilityLabel(title)
+            cell.setAccessibilityHelp(nil)
+        }
+        return cell
     }
 
     private func formattedDate(_ value: String) -> String {
@@ -2949,6 +3567,68 @@ extension MainWindowController: NSTableViewDataSource, NSTableViewDelegate {
             localizer.text("table.commit.behind")
         case .shared:
             nil
+        }
+    }
+}
+
+extension MainWindowController: NSSearchFieldDelegate {
+    func controlTextDidBeginEditing(_ notification: Notification) {
+        guard let field = notification.object as? NSSearchField,
+              field === searchField else {
+            return
+        }
+        updateSearchResults(for: searchField.stringValue)
+    }
+
+    func controlTextDidEndEditing(_ notification: Notification) {
+        guard let field = notification.object as? NSSearchField,
+              field === searchField else {
+            return
+        }
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            if let firstResponderView = self.window?.firstResponder as? NSView,
+               firstResponderView === self.searchResultsPanel
+                || firstResponderView.isDescendant(of: self.searchResultsPanel) {
+                return
+            }
+            self.hideSearchResults()
+        }
+    }
+
+    func control(
+        _ control: NSControl,
+        textView: NSTextView,
+        doCommandBy commandSelector: Selector
+    ) -> Bool {
+        guard control === searchField else { return false }
+        switch commandSelector {
+        case #selector(NSResponder.moveDown(_:)):
+            if searchResultsPanel.isHidden {
+                updateSearchResults(for: searchField.stringValue)
+            }
+            guard !searchResultsPanel.isHidden else { return false }
+            moveSearchResultSelection(by: 1)
+            return true
+        case #selector(NSResponder.moveUp(_:)):
+            if searchResultsPanel.isHidden {
+                updateSearchResults(for: searchField.stringValue)
+            }
+            guard !searchResultsPanel.isHidden else { return false }
+            moveSearchResultSelection(by: -1)
+            return true
+        case #selector(NSResponder.insertNewline(_:)):
+            guard !searchResultsPanel.isHidden else { return false }
+            let selectedRow = searchResultsTable.selectedRow
+            guard selectedRow >= 0 else { return false }
+            activateSearchResult(at: selectedRow)
+            return true
+        case #selector(NSResponder.cancelOperation(_:)):
+            guard !searchResultsPanel.isHidden else { return false }
+            hideSearchResults()
+            return true
+        default:
+            return false
         }
     }
 }
