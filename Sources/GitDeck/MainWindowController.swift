@@ -2292,14 +2292,35 @@ final class MainWindowController: NSWindowController {
             item.isEnabled = descriptor.enabled && !isBusy
             item.image = commandImage(id: descriptor.id, risk: descriptor.risk)
 
+            let disabledReason = descriptor.disabledReasonKey.map { localizer.text($0) }
             var tooltip = localizer.text(descriptor.descriptionKey)
             tooltip += "\n\(localizer.text("dialog.preview.example")): "
             tooltip += localizer.text(descriptor.exampleKey)
-            if let disabledReasonKey = descriptor.disabledReasonKey {
-                tooltip += "\n\n\(localizer.text(disabledReasonKey))"
+            if let disabledReason {
+                tooltip += "\n\n\(disabledReason)"
             }
             item.toolTip = tooltip
             menu.addItem(item)
+
+            if descriptor.id == "rebaseUpstream",
+               !descriptor.enabled,
+               let disabledReason {
+                let reasonItem = NSMenuItem(
+                    title: localizer.text(
+                        "menu.disabledReason",
+                        arguments: ["reason": disabledReason]
+                    ),
+                    action: nil,
+                    keyEquivalent: ""
+                )
+                reasonItem.isEnabled = false
+                reasonItem.indentationLevel = 1
+                reasonItem.image = NSImage(
+                    systemSymbolName: "info.circle",
+                    accessibilityDescription: nil
+                )
+                menu.addItem(reasonItem)
+            }
         }
         return menu
     }
@@ -2451,7 +2472,8 @@ final class MainWindowController: NSWindowController {
         case "deleteLocalBranch", "deleteTag", "deleteRemoteBranch":
             request.name = payload.reference?.fullName
         case "rebaseUpstream":
-            request.branch = payload.reference?.name
+            request.branch = payload.reference?.name ?? payload.worktree?.branch
+            request.path = payload.worktree?.path
         case "push", "forcePushWithLease": break
         default:
             return nil

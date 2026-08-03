@@ -301,14 +301,23 @@ struct RebaseUpstreamState {
     ahead: usize,
     behind: usize,
     head_oid: String,
-    is_current: bool,
+    worktree_path: Option<PathBuf>,
     is_clean: bool,
 }
 
 struct RebaseUpstreamPlan {
+    branch: String,
+    full_branch_name: String,
+    upstream: String,
     arguments: BTreeMap<String, String>,
     command_args: Vec<String>,
     head_oid: String,
+    worktree_path: Option<PathBuf>,
+}
+
+struct RebaseExecutionWorktree {
+    path: PathBuf,
+    temporary: bool,
 }
 
 struct RemoteUpstream {
@@ -1204,9 +1213,7 @@ impl SquashSelectionIssue {
 
 impl RebaseUpstreamState {
     fn disabled_reason(&self) -> Option<&'static str> {
-        if !self.is_current {
-            Some("disabled.rebaseCurrentBranchRequired")
-        } else if self.upstream.is_none() {
+        if self.upstream.is_none() {
             Some("disabled.noUpstream")
         } else if self.behind == 0 {
             Some("disabled.branchNotBehind")
@@ -1447,38 +1454,56 @@ fn normalized_local_branch_name(root: &Path, name: &str) -> Result<(String, Stri
     Ok((full_name, short_name))
 }
 
-fn inspect_rebase_upstream(root: &Path, name: &str) -> Result<RebaseUpstreamState, CoreError> {
+fn branch_rebase_worktree(
+    root: &Path,
+    branch: &str,
+    requested_worktree: Option<&Path>,
+) -> Result<Option<PathBuf>, CoreError> {
+    if let Some(requested_worktree) = requested_worktree {
+        let requested_path = requested_worktree.to_string_lossy();
+        let worktree = find_worktree(root, &requested_path)?;
+        if worktree.branch.as_deref() != Some(branch) {
+            return Err(CoreError::new("error.worktreeBranchChanged")
+                .argument("branch", branch)
+                .argument("path", worktree.path));
+        }
+        return Ok(Some(PathBuf::from(worktree.path)));
+    }
+
+    Ok(load_worktrees(root)?
+        .into_iter()
+        .find(|worktree| worktree.branch.as_deref() == Some(branch))
+        .map(|worktree| PathBuf::from(worktree.path)))
+}
+
+fn inspect_rebase_upstream(
+    root: &Path,
+    name: &str,
+    requested_worktree: Option<&Path>,
+) -> Result<RebaseUpstreamState, CoreError> {
     let (full_name, branch) = normalized_local_branch_name(root, name)?;
     let head_oid = resolve_ref_oid(root, &full_name)?;
-    let current_branch = try_git(
-        root,
-        &[
-            "symbolic-ref".to_string(),
-            "--quiet".to_string(),
-            "--short".to_string(),
-            "HEAD".to_string(),
-        ],
-    );
     let upstream = reference_upstream(root, &full_name);
     let (ahead, behind) = reference_ahead_behind(root, &full_name, upstream.as_deref());
+    let worktree_path = branch_rebase_worktree(root, &branch, requested_worktree)?;
+    let is_clean = worktree_path.as_deref().is_none_or(is_clean);
     Ok(RebaseUpstreamState {
-        branch: branch.clone(),
+        branch,
         upstream,
         ahead,
         behind,
         head_oid,
-        is_current: current_branch.as_deref() == Some(branch.as_str()),
-        is_clean: is_clean(root),
+        worktree_path,
+        is_clean,
     })
 }
 
-fn rebase_upstream_plan(root: &Path, name: &str) -> Result<RebaseUpstreamPlan, CoreError> {
-    let state = inspect_rebase_upstream(root, name)?;
-    if !state.is_current {
-        return Err(
-            CoreError::new("error.rebaseCurrentBranchRequired").argument("branch", state.branch)
-        );
-    }
+fn rebase_upstream_plan(
+    root: &Path,
+    name: &str,
+    requested_worktree: Option<&Path>,
+) -> Result<RebaseUpstreamPlan, CoreError> {
+    let state = inspect_rebase_upstream(root, name, requested_worktree)?;
     let upstream = state
         .upstream
         .ok_or_else(|| CoreError::new("error.noUpstream"))?;
@@ -1490,15 +1515,363 @@ fn rebase_upstream_plan(root: &Path, name: &str) -> Result<RebaseUpstreamPlan, C
     }
 
     let mut arguments = BTreeMap::new();
-    arguments.insert("branch".to_string(), state.branch);
+    arguments.insert("branch".to_string(), state.branch.clone());
     arguments.insert("upstream".to_string(), upstream.clone());
     arguments.insert("ahead".to_string(), state.ahead.to_string());
     arguments.insert("behind".to_string(), state.behind.to_string());
     Ok(RebaseUpstreamPlan {
+        branch: state.branch.clone(),
+        full_branch_name: format!("refs/heads/{}", state.branch),
+        upstream: upstream.clone(),
         arguments,
-        command_args: vec!["rebase".to_string(), upstream],
+        command_args: vec![
+            "-c".to_string(),
+            "rebase.updateRefs=false".to_string(),
+            "rebase".to_string(),
+            upstream,
+        ],
         head_oid: state.head_oid,
+        worktree_path: state.worktree_path,
     })
+}
+
+fn prepare_rebase_worktree(
+    root: &Path,
+    plan: &RebaseUpstreamPlan,
+) -> Result<RebaseExecutionWorktree, CoreError> {
+    if let Some(path) = plan.worktree_path.as_ref() {
+        return Ok(RebaseExecutionWorktree {
+            path: path.clone(),
+            temporary: false,
+        });
+    }
+
+    let timestamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    for attempt in 0..10 {
+        let path = env::temp_dir().join(format!(
+            "gitdeck-rebase-{}-{timestamp}-{attempt}",
+            std::process::id()
+        ));
+        if path.exists() {
+            continue;
+        }
+        let worktree = RebaseExecutionWorktree {
+            path,
+            temporary: true,
+        };
+        if let Err(error) = run_git(
+            root,
+            &[
+                "worktree".to_string(),
+                "add".to_string(),
+                "--quiet".to_string(),
+                "--".to_string(),
+                worktree.path.to_string_lossy().into_owned(),
+                plan.branch.clone(),
+            ],
+        ) {
+            if let Err(cleanup_error) = cleanup_rebase_worktree(root, &worktree) {
+                return Err(CoreError::new("error.temporaryWorktreeCleanupFailed")
+                    .argument("path", worktree.path.to_string_lossy())
+                    .details(
+                        [error_diagnostic(&error), error_diagnostic(&cleanup_error)]
+                            .into_iter()
+                            .filter(|details| !details.is_empty())
+                            .collect::<Vec<_>>()
+                            .join("\n\n"),
+                    ));
+            }
+            return Err(error);
+        }
+        return Ok(worktree);
+    }
+
+    Err(CoreError::new("error.temporaryWorktreeUnavailable"))
+}
+
+fn cleanup_rebase_worktree(
+    root: &Path,
+    worktree: &RebaseExecutionWorktree,
+) -> Result<(), CoreError> {
+    if !worktree.temporary {
+        return Ok(());
+    }
+    let registered = load_worktrees(root)?.into_iter().any(|candidate| {
+        let candidate_path = PathBuf::from(candidate.path);
+        candidate_path.canonicalize().unwrap_or(candidate_path)
+            == worktree
+                .path
+                .canonicalize()
+                .unwrap_or_else(|_| worktree.path.clone())
+    });
+    if !registered && !worktree.path.exists() {
+        return Ok(());
+    }
+    if !registered {
+        return Err(CoreError::new("error.temporaryWorktreeCleanupFailed")
+            .argument("path", worktree.path.to_string_lossy()));
+    }
+    run_git(
+        root,
+        &[
+            "worktree".to_string(),
+            "remove".to_string(),
+            "--force".to_string(),
+            "--".to_string(),
+            worktree.path.to_string_lossy().into_owned(),
+        ],
+    )?;
+    Ok(())
+}
+
+fn rebase_in_progress(root: &Path) -> bool {
+    ["rebase-merge", "rebase-apply"].into_iter().any(|name| {
+        try_git(
+            root,
+            &[
+                "rev-parse".to_string(),
+                "--git-path".to_string(),
+                name.to_string(),
+            ],
+        )
+        .filter(|path| !path.is_empty())
+        .is_some_and(|path| {
+            let path = PathBuf::from(path);
+            if path.is_absolute() {
+                path.exists()
+            } else {
+                root.join(path).exists()
+            }
+        })
+    })
+}
+
+fn rebase_is_restored(
+    repository_root: &Path,
+    worktree_root: &Path,
+    plan: &RebaseUpstreamPlan,
+) -> bool {
+    let branch_oid = try_git(
+        repository_root,
+        &[
+            "rev-parse".to_string(),
+            "--verify".to_string(),
+            plan.full_branch_name.clone(),
+        ],
+    );
+    let head_oid = try_git(
+        worktree_root,
+        &[
+            "rev-parse".to_string(),
+            "--verify".to_string(),
+            "HEAD".to_string(),
+        ],
+    );
+    let current_branch = try_git(
+        worktree_root,
+        &[
+            "symbolic-ref".to_string(),
+            "--quiet".to_string(),
+            "--short".to_string(),
+            "HEAD".to_string(),
+        ],
+    );
+    branch_oid.as_deref() == Some(plan.head_oid.as_str())
+        && head_oid.as_deref() == Some(plan.head_oid.as_str())
+        && current_branch.as_deref() == Some(plan.branch.as_str())
+        && !rebase_in_progress(worktree_root)
+}
+
+fn error_diagnostic(error: &CoreError) -> String {
+    [
+        error.arguments.get("command").map(String::as_str),
+        Some(error.details.as_str()),
+    ]
+    .into_iter()
+    .flatten()
+    .filter(|value| !value.trim().is_empty())
+    .collect::<Vec<_>>()
+    .join("\n")
+}
+
+fn rollback_rebase(
+    repository_root: &Path,
+    worktree: &RebaseExecutionWorktree,
+    plan: &RebaseUpstreamPlan,
+) -> Result<(), CoreError> {
+    let mut diagnostics = Vec::new();
+    if let Err(error) = run_git(
+        &worktree.path,
+        &["rebase".to_string(), "--abort".to_string()],
+    ) {
+        diagnostics.push(error_diagnostic(&error));
+    }
+    if rebase_is_restored(repository_root, &worktree.path, plan) {
+        return Ok(());
+    }
+
+    if let Err(error) = run_git(
+        &worktree.path,
+        &["rebase".to_string(), "--quit".to_string()],
+    ) {
+        diagnostics.push(error_diagnostic(&error));
+    }
+    if let Err(error) = run_git(
+        &worktree.path,
+        &[
+            "reset".to_string(),
+            "--hard".to_string(),
+            plan.head_oid.clone(),
+        ],
+    ) {
+        diagnostics.push(error_diagnostic(&error));
+    }
+    if rebase_is_restored(repository_root, &worktree.path, plan) {
+        return Ok(());
+    }
+
+    if worktree.temporary {
+        let current_oid = resolve_ref_oid(repository_root, &plan.full_branch_name)?;
+        if let Err(error) = run_git(
+            repository_root,
+            &[
+                "update-ref".to_string(),
+                plan.full_branch_name.clone(),
+                plan.head_oid.clone(),
+                current_oid,
+            ],
+        ) {
+            diagnostics.push(error_diagnostic(&error));
+        }
+        if resolve_ref_oid(repository_root, &plan.full_branch_name)? == plan.head_oid {
+            return Ok(());
+        }
+    }
+
+    Err(CoreError::new("error.rebaseRollbackFailed").details(
+        diagnostics
+            .into_iter()
+            .filter(|details| !details.is_empty())
+            .collect::<Vec<_>>()
+            .join("\n\n"),
+    ))
+}
+
+fn rebase_transaction_error(
+    plan: &RebaseUpstreamPlan,
+    recovery_ref: &str,
+    operation_error: CoreError,
+    rollback_result: Result<(), CoreError>,
+    cleanup_result: Result<(), CoreError>,
+) -> CoreError {
+    let rollback_error = rollback_result.err();
+    let cleanup_error = cleanup_result.err();
+    let details = [
+        Some(&operation_error),
+        rollback_error.as_ref(),
+        cleanup_error.as_ref(),
+    ]
+    .into_iter()
+    .flatten()
+    .map(error_diagnostic)
+    .filter(|details| !details.is_empty())
+    .collect::<Vec<_>>()
+    .join("\n\n");
+    let key = if rollback_error.is_none() && cleanup_error.is_none() {
+        "error.rebaseRolledBack"
+    } else {
+        "error.rebaseRollbackFailed"
+    };
+    CoreError::new(key)
+        .argument("branch", &plan.branch)
+        .argument("upstream", &plan.upstream)
+        .argument("recovery", recovery_ref)
+        .details(details)
+}
+
+fn execute_rebase_upstream_plan(
+    root: &Path,
+    plan: &RebaseUpstreamPlan,
+) -> Result<(GitOutput, String), CoreError> {
+    let worktree = prepare_rebase_worktree(root, plan)?;
+    let refreshed = rebase_upstream_plan(root, &plan.branch, Some(&worktree.path));
+    let refreshed = match refreshed {
+        Ok(refreshed)
+            if refreshed.head_oid == plan.head_oid && refreshed.upstream == plan.upstream =>
+        {
+            refreshed
+        }
+        Ok(_) => {
+            cleanup_rebase_worktree(root, &worktree)?;
+            return Err(CoreError::new("error.rebaseStateChanged")
+                .argument("branch", &plan.branch)
+                .argument("upstream", &plan.upstream));
+        }
+        Err(error) => {
+            let cleanup_result = cleanup_rebase_worktree(root, &worktree);
+            if let Err(cleanup_error) = cleanup_result {
+                return Err(CoreError::new("error.temporaryWorktreeCleanupFailed")
+                    .argument("path", worktree.path.to_string_lossy())
+                    .details(
+                        [error_diagnostic(&error), error_diagnostic(&cleanup_error)]
+                            .into_iter()
+                            .filter(|details| !details.is_empty())
+                            .collect::<Vec<_>>()
+                            .join("\n\n"),
+                    ));
+            }
+            return Err(error);
+        }
+    };
+    let recovery_ref = match create_recovery_ref(root, &refreshed.head_oid) {
+        Ok(recovery_ref) => recovery_ref,
+        Err(error) => {
+            let cleanup_result = cleanup_rebase_worktree(root, &worktree);
+            if let Err(cleanup_error) = cleanup_result {
+                return Err(CoreError::new("error.temporaryWorktreeCleanupFailed")
+                    .argument("path", worktree.path.to_string_lossy())
+                    .details(
+                        [error_diagnostic(&error), error_diagnostic(&cleanup_error)]
+                            .into_iter()
+                            .filter(|details| !details.is_empty())
+                            .collect::<Vec<_>>()
+                            .join("\n\n"),
+                    ));
+            }
+            return Err(error);
+        }
+    };
+
+    match run_git(&worktree.path, &refreshed.command_args) {
+        Ok(output) => match cleanup_rebase_worktree(root, &worktree) {
+            Ok(()) => Ok((output, recovery_ref)),
+            Err(operation_error) => {
+                let rollback_result = rollback_rebase(root, &worktree, &refreshed);
+                let cleanup_result = cleanup_rebase_worktree(root, &worktree);
+                Err(rebase_transaction_error(
+                    &refreshed,
+                    &recovery_ref,
+                    operation_error,
+                    rollback_result,
+                    cleanup_result,
+                ))
+            }
+        },
+        Err(operation_error) => {
+            let rollback_result = rollback_rebase(root, &worktree, &refreshed);
+            let cleanup_result = cleanup_rebase_worktree(root, &worktree);
+            Err(rebase_transaction_error(
+                &refreshed,
+                &recovery_ref,
+                operation_error,
+                rollback_result,
+                cleanup_result,
+            ))
+        }
+    }
 }
 
 fn remote_upstream(root: &Path, full_branch_name: &str) -> Result<RemoteUpstream, CoreError> {
@@ -1564,7 +1937,7 @@ fn fetch_rebase_upstream_plan(root: &Path) -> Result<FetchRebaseUpstreamPlan, Co
     .filter(|value| !value.is_empty())
     .ok_or_else(|| CoreError::new("error.currentBranchRequired"))?;
     let (full_branch_name, _) = normalized_local_branch_name(root, &branch)?;
-    let state = inspect_rebase_upstream(root, &full_branch_name)?;
+    let state = inspect_rebase_upstream(root, &full_branch_name, Some(root))?;
     if !state.is_clean {
         return Err(CoreError::new("error.cleanWorktreeRequired"));
     }
@@ -1831,7 +2204,7 @@ fn available_commands(
                     CoreError::new("error.missingArgument").argument("name", "refName")
                 })?;
                 let delete_disabled_reason = local_branch_deletion_issue(&root, ref_name)?;
-                let rebase_state = inspect_rebase_upstream(&root, ref_name)?;
+                let rebase_state = inspect_rebase_upstream(&root, ref_name, None)?;
                 commands.push(descriptor(
                     "switchBranch",
                     "branch",
@@ -1909,8 +2282,21 @@ fn available_commands(
                 .path
                 .as_deref()
                 .ok_or_else(|| CoreError::new("error.missingArgument").argument("name", "path"))?;
+            let worktree = find_worktree(&root, path)?;
             let disabled_reason = worktree_delete_disabled_reason(&root, path)?;
             commands.push(descriptor("openWorktree", "inspect", "normal", true, None));
+            let rebase_disabled_reason = if let Some(branch) = worktree.branch.as_deref() {
+                inspect_rebase_upstream(&root, branch, Some(Path::new(path)))?.disabled_reason()
+            } else {
+                Some("disabled.worktreeBranchRequired")
+            };
+            commands.push(descriptor(
+                "rebaseUpstream",
+                "sync",
+                "destructive",
+                rebase_disabled_reason.is_none(),
+                rebase_disabled_reason,
+            ));
             commands.push(descriptor(
                 "deleteWorktree",
                 "delete",
@@ -1989,8 +2375,37 @@ fn preview_command(path: &str, request: &CommandRequest) -> Result<CommandPrevie
         }
         "rebaseUpstream" => {
             let branch = required(request.branch.as_deref(), "branch")?;
-            let plan = rebase_upstream_plan(&root, branch)?;
-            command_lines.push(display_git_command(&root, &plan.command_args));
+            let plan = rebase_upstream_plan(&root, branch, request.path.as_deref().map(Path::new))?;
+            let execution_root = plan
+                .worktree_path
+                .as_deref()
+                .unwrap_or_else(|| Path::new("<temporary-worktree>"));
+            if plan.worktree_path.is_none() {
+                command_lines.push(display_git_command(
+                    &root,
+                    &[
+                        "worktree".to_string(),
+                        "add".to_string(),
+                        "--quiet".to_string(),
+                        "--".to_string(),
+                        execution_root.to_string_lossy().into_owned(),
+                        plan.branch.clone(),
+                    ],
+                ));
+            }
+            command_lines.push(display_git_command(execution_root, &plan.command_args));
+            if plan.worktree_path.is_none() {
+                command_lines.push(display_git_command(
+                    &root,
+                    &[
+                        "worktree".to_string(),
+                        "remove".to_string(),
+                        "--force".to_string(),
+                        "--".to_string(),
+                        execution_root.to_string_lossy().into_owned(),
+                    ],
+                ));
+            }
             warnings.push(localized_message(
                 "warning.rebaseState",
                 [
@@ -2258,15 +2673,12 @@ fn execute_command(path: &str, request: &CommandRequest) -> Result<OperationResu
         }
         "rebaseUpstream" => {
             let branch = required(request.branch.as_deref(), "branch")?;
-            let plan = rebase_upstream_plan(&root, branch)?;
-            let backup = create_recovery_ref(&root, &plan.head_oid)?;
+            let plan = rebase_upstream_plan(&root, branch, request.path.as_deref().map(Path::new))?;
+            let (output, backup) = execute_rebase_upstream_plan(&root, &plan)?;
             recovery_ref = Some(backup.clone());
             arguments = plan.arguments;
-            arguments.insert("recovery".to_string(), backup.clone());
-            run_git(&root, &plan.command_args).map_err(|mut error| {
-                error.details = format!("{}\nRecovery ref: {backup}", error.details);
-                error
-            })?
+            arguments.insert("recovery".to_string(), backup);
+            output
         }
         "push" => run_git(&root, &["push".to_string()])?,
         "forcePushWithLease" => run_git(

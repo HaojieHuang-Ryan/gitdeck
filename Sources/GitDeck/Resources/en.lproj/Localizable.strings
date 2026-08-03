@@ -6,6 +6,7 @@
 "menu.edit" = "Edit";
 "menu.copy" = "Copy";
 "menu.scheduledFetchSettings" = "Scheduled Fetch Settings for {repository}…";
+"menu.disabledReason" = "Unavailable: {reason}";
 "menu.quit" = "Quit GitDeck";
 
 "tabs.add.tooltip" = "Open another Git repository in a new tab. Example: add ~/Projects/api beside ~/Projects/web.";
@@ -157,7 +158,7 @@
 "disabled.currentBranch" = "This branch is already checked out.";
 "disabled.branchCheckedOutInWorktree" = "This branch is checked out in another Worktree.";
 "disabled.currentBranchRequired" = "Switch to this branch before pushing it.";
-"disabled.rebaseCurrentBranchRequired" = "Switch to this branch before rebasing it.";
+"disabled.worktreeBranchRequired" = "This Worktree is detached. Switch it to a local branch before rebasing.";
 "disabled.noUpstream" = "Set an upstream before rebasing this branch.";
 "disabled.branchNotBehind" = "This branch is not behind its upstream.";
 "disabled.branchAlreadyCheckedOut" = "The current branch is already checked out in this worktree.";
@@ -172,7 +173,7 @@
 "disabled.dirtyWorktree" = "Commit, stash, or discard this worktree's changes before deleting it.";
 
 "warning.pushState" = "The local branch is ahead by {ahead} and behind by {behind}.";
-"warning.rebaseState" = "The branch is ahead by {ahead} and behind by {behind}. Conflicts can pause the rebase for manual resolution.";
+"warning.rebaseState" = "The branch is ahead by {ahead} and behind by {behind}. If a conflict or Git error occurs, GitDeck will abort and restore the branch automatically.";
 "warning.fetchRebaseState" = "The cached state is ahead by {ahead} and behind by {behind}; it will be checked again after Fetch. Conflicts can pause the Rebase for manual resolution.";
 "warning.publishedRewrite" = "This rewrites history that may already be published. A later push may require force-with-lease.";
 
@@ -271,11 +272,13 @@
 "error.invalidCommitDetail" = "Git returned malformed details for commit {oid}.";
 "error.invalidRevision" = "Branch or revision {revision} does not exist.";
 "error.unsupportedCommand" = "This demo does not support command {command}.";
-"error.noUpstream" = "The current branch has no upstream. Set an upstream first.";
+"error.noUpstream" = "This branch has no upstream. Set an upstream first.";
 "error.currentBranchRequired" = "HEAD is detached. Switch to a local branch first.";
 "error.upstreamNotRemote" = "Upstream {upstream} is not a remote-tracking branch, so it cannot be fetched before rebasing.";
 "error.fetchRebaseStateChanged" = "Fetch completed, but {branch}, {upstream}, or HEAD changed at the same time, so Rebase was not started.";
-"error.rebaseCurrentBranchRequired" = "Branch {branch} is no longer the current branch. Switch to it before rebasing.";
+"error.rebaseStateChanged" = "Branch {branch} or its upstream {upstream} changed before Rebase started.";
+"error.rebaseRolledBack" = "Rebase of {branch} onto {upstream} failed. GitDeck restored the branch to its original state.";
+"error.rebaseRollbackFailed" = "Rebase of {branch} onto {upstream} failed, and automatic rollback or cleanup could not complete. Recovery ref: {recovery}";
 "error.branchNotBehind" = "Branch {branch} is no longer behind its upstream.";
 "error.noHead" = "This repository has no HEAD commit.";
 "error.latestCommitOnly" = "Select the latest commit before rewriting history.";
@@ -288,6 +291,9 @@
 "error.mergeCommitRangeUnsupported" = "A selected merge commit cannot be squashed by this operation.";
 "error.referenceNotFound" = "Git reference {name} no longer exists.";
 "error.worktreeNotFound" = "Worktree {path} is no longer registered.";
+"error.worktreeBranchChanged" = "Worktree {path} is no longer on branch {branch}.";
+"error.temporaryWorktreeUnavailable" = "GitDeck could not allocate a temporary Worktree for this branch.";
+"error.temporaryWorktreeCleanupFailed" = "GitDeck could not remove temporary Worktree {path}.";
 "error.currentWorktree" = "The current worktree cannot be deleted.";
 "error.currentBranch" = "The current branch cannot be deleted.";
 "error.branchCheckedOutInWorktree" = "Branch {name} is checked out in another Worktree.";

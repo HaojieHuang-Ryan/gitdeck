@@ -6,6 +6,7 @@
 "menu.edit" = "编辑";
 "menu.copy" = "复制";
 "menu.scheduledFetchSettings" = "设置 {repository} 的定时 Fetch…";
+"menu.disabledReason" = "不可用：{reason}";
 "menu.quit" = "退出 GitDeck";
 
 "tabs.add.tooltip" = "在当前窗口的新标签中打开另一个 Git 代码仓。例如：在 ~/Projects/web 旁加入 ~/Projects/api。";
@@ -152,12 +153,12 @@
 
 "disabled.latestCommitOnly" = "演示版只改写最近一条提交，请选择 HEAD。";
 "disabled.noParent" = "根提交没有父提交，不能用这个方式改写。";
-"disabled.cleanWorktreeRequired" = "改写历史前，请先提交或暂存工作区修改。";
+"disabled.cleanWorktreeRequired" = "改写历史前，请先提交或储藏（stash）工作区修改。";
 "disabled.currentHead" = "当前 HEAD 已经属于这个分支。";
 "disabled.currentBranch" = "这个分支已经处于签出状态。";
 "disabled.branchCheckedOutInWorktree" = "这个分支已在另一个 Worktree 中签出。";
 "disabled.currentBranchRequired" = "请先切换到这个分支，再执行推送。";
-"disabled.rebaseCurrentBranchRequired" = "请先切换到这个分支，再执行 Rebase。";
+"disabled.worktreeBranchRequired" = "这个 Worktree 处于 detached HEAD，请先切换到本地分支再执行 Rebase。";
 "disabled.noUpstream" = "请先为这个分支设置上游，再执行 Rebase。";
 "disabled.branchNotBehind" = "这个分支当前没有落后于上游。";
 "disabled.branchAlreadyCheckedOut" = "当前分支已经在这个 Worktree 中签出。";
@@ -172,7 +173,7 @@
 "disabled.dirtyWorktree" = "删除前请先提交、暂存或丢弃这个 Worktree 中的修改。";
 
 "warning.pushState" = "本地分支领先 {ahead} 条提交，落后 {behind} 条提交。";
-"warning.rebaseState" = "该分支领先 {ahead} 条提交、落后 {behind} 条提交；发生冲突时 Rebase 会暂停，需要手动解决。";
+"warning.rebaseState" = "该分支领先 {ahead} 条提交、落后 {behind} 条提交；如果发生冲突或其他 Git 错误，GitDeck 会自动中止 Rebase 并恢复分支原状态。";
 "warning.fetchRebaseState" = "当前缓存状态为领先 {ahead} 条、落后 {behind} 条；Fetch 后会重新检查。发生冲突时 Rebase 会暂停，需要手动解决。";
 "warning.publishedRewrite" = "这会改写可能已经发布的历史，之后推送可能需要使用 force-with-lease。";
 
@@ -271,16 +272,18 @@
 "error.invalidCommitDetail" = "Git 返回的提交 {oid} 详情格式异常。";
 "error.invalidRevision" = "分支或版本 {revision} 不存在。";
 "error.unsupportedCommand" = "演示版不支持命令 {command}。";
-"error.noUpstream" = "当前分支没有上游，请先设置上游分支。";
+"error.noUpstream" = "这个分支没有上游，请先设置上游分支。";
 "error.currentBranchRequired" = "当前处于 detached HEAD，请先切换到本地分支。";
 "error.upstreamNotRemote" = "上游 {upstream} 不是远程跟踪分支，不能先 Fetch 再 Rebase。";
 "error.fetchRebaseStateChanged" = "Fetch 已完成，但 {branch}、{upstream} 或 HEAD 同时发生了变化，因此没有开始 Rebase。";
-"error.rebaseCurrentBranchRequired" = "分支 {branch} 已不再是当前分支，请切换后再执行 Rebase。";
+"error.rebaseStateChanged" = "分支 {branch} 或它的上游 {upstream} 在 Rebase 开始前发生了变化。";
+"error.rebaseRolledBack" = "分支 {branch} Rebase 到 {upstream} 时失败；GitDeck 已将分支恢复到操作前的状态。";
+"error.rebaseRollbackFailed" = "分支 {branch} Rebase 到 {upstream} 时失败，且自动回滚或清理未能完成。恢复引用：{recovery}";
 "error.branchNotBehind" = "分支 {branch} 已不再落后于上游。";
 "error.noHead" = "这个代码仓还没有 HEAD 提交。";
 "error.latestCommitOnly" = "改写历史前，请选择最近一条提交。";
 "error.parentRequired" = "提交 {oid} 没有父提交。";
-"error.cleanWorktreeRequired" = "改写历史前，请先提交或暂存工作区修改。";
+"error.cleanWorktreeRequired" = "改写历史前，请先提交或储藏（stash）工作区修改。";
 "error.invalidBranchName" = "“{name}”不是有效的 Git 分支名称。";
 "error.multipleCommitsRequired" = "请至少选择两条提交后再压缩。";
 "error.squashMustStartAtHead" = "所选提交范围必须从 HEAD 开始。";
@@ -288,6 +291,9 @@
 "error.mergeCommitRangeUnsupported" = "这个操作不能压缩所选范围中的合并提交。";
 "error.referenceNotFound" = "Git 引用 {name} 已不存在。";
 "error.worktreeNotFound" = "Worktree {path} 已不在注册列表中。";
+"error.worktreeBranchChanged" = "Worktree {path} 已不再签出分支 {branch}。";
+"error.temporaryWorktreeUnavailable" = "GitDeck 无法为这个分支创建临时 Worktree。";
+"error.temporaryWorktreeCleanupFailed" = "GitDeck 无法移除临时 Worktree {path}。";
 "error.currentWorktree" = "不能删除当前 Worktree。";
 "error.currentBranch" = "不能删除当前分支。";
 "error.branchCheckedOutInWorktree" = "分支 {name} 已在另一个 Worktree 中签出。";
