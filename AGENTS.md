@@ -32,6 +32,7 @@
 - `rust-core/` 是仓库发现、数据读取、命令注册、参数校验、风险判断、预览、执行和恢复策略的唯一实现。
 - `Sources/GitDeckCoreFFI/` 只定义稳定、最小的 C ABI；不得放业务逻辑。
 - `scripts/gitdeck-dev` 是构建、运行、验证、清理和任务收尾的唯一公开自动化入口，不承载产品逻辑。新增稳定流程时优先扩展其子命令，不新增同级包装脚本或脚本调用链。
+- `~/Applications/GitDeck.app` 是显式执行 `gitdeck-dev install` 后启用的本机常驻滚动版，只能来自最新 `origin/main` 的干净应用源码；worktree Demo 使用独立应用身份和生成目录，不得与常驻版共享运行实例或偏好数据。
 - UI 不得根据字符串或重复条件自行推断命令是否可用；命令可用性、风险等级和禁用原因由 Rust core 返回。
 
 ## FFI 与本地化契约
@@ -87,11 +88,11 @@
 - 未 push commit 的任何后续修改在 amend 前，必须对照相对任务 base 的完整最终 diff 重新执行同一文档同步检查；不得沿用首次 commit 或上一次 amend 的检查结论。
 - 每个任务在首次 push 前整理为一个意图明确的 commit。未进入 `main` 的后续修改 amend 到该 commit；进入 `main` 后再发现问题，创建最小 repair commit，不改写 `main` 历史。
 - 所有 Agent 都可以在获得用户对当前任务的明确 push 授权后更新 `origin/main`，不设固定集成 Agent。
-- 获得 push 授权后必须从任务 worktree 执行 `./scripts/gitdeck-dev finish --push-main`。该命令统一执行 fetch、rebase、按 diff 验证、普通 fast-forward push、远端结果确认、并发更新重试、主 checkout 快进，以及任务 worktree、主 checkout 的全部构建产物和本地任务分支清理；不得用提示词临时拼接同一流程。
+- 获得 push 授权后必须从任务 worktree 执行 `./scripts/gitdeck-dev finish --push-main`。该命令统一执行 fetch、rebase、按 diff 验证、普通 fast-forward push、远端结果确认、并发更新重试、已安装常驻滚动版的同步、主 checkout 快进，以及任务 worktree、主 checkout 的全部构建产物和本地任务分支清理；不得用提示词临时拼接同一流程。
 - rebase 冲突或验证失败时命令保留任务 worktree 和分支。Agent 按本节冲突规则处理并重新验证后，再次执行同一命令；无需再次申请同一任务的 push 授权。
 - 禁止 force push `main`，禁止用 merge commit 绕过 rebase，禁止用管理员权限绕过远端保护。
 - push 授权仅覆盖当前任务对应的 Git push；不自动授权发布、创建或重跑 workflow、修改仓库设置及其他远端操作。
-- push 成功后才清理任务 worktree、主 checkout 的构建产物和本地任务分支；失败或阻塞时保留现场，其他并行任务 worktree 的构建产物不受影响。
+- push 成功且已启用的常驻滚动版同步成功后才清理任务 worktree、主 checkout 的构建产物和本地任务分支；失败或阻塞时保留现场，`~/Applications/GitDeck.app` 和其他并行任务 worktree 的构建产物不受清理影响。
 
 ## AI 与确定性自动化
 

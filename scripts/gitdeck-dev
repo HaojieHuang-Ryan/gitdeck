@@ -12,11 +12,15 @@ readonly INFO_PLIST="$PROJECT_ROOT/app/Info.plist"
 readonly APP_ICON="$PROJECT_ROOT/app/GitDeck.icns"
 readonly SWIFT_BUILD_DIR="$PROJECT_ROOT/.build"
 readonly WORKTREE_NAME="${PROJECT_ROOT:t}"
+readonly DEVELOPMENT_EXECUTABLE_NAME="GitDeckDemo"
 readonly APP_DISPLAY_NAME="GitDeck-$WORKTREE_NAME"
 readonly APP_BUNDLE_NAME="$APP_DISPLAY_NAME.app"
 readonly DIST_DIR="$PROJECT_ROOT/dist"
 readonly APP_OUTPUT="$DIST_DIR/$APP_BUNDLE_NAME"
-readonly APP_EXECUTABLE="$APP_OUTPUT/Contents/MacOS/GitDeck"
+readonly APP_EXECUTABLE="$APP_OUTPUT/Contents/MacOS/$DEVELOPMENT_EXECUTABLE_NAME"
+readonly USER_APPLICATIONS_DIR="${HOME:?HOME is required}/Applications"
+readonly ROLLING_APP_OUTPUT="$USER_APPLICATIONS_DIR/GitDeck.app"
+readonly ROLLING_APP_EXECUTABLE="$ROLLING_APP_OUTPUT/Contents/MacOS/GitDeck"
 readonly DEFAULT_JOBS=4
 
 # Locks live in the shared Git directory so parallel worktrees serialize only
@@ -30,9 +34,10 @@ Usage: ./scripts/gitdeck-dev <command> [options]
 Commands:
   build <debug|release> [--jobs N]   Build and package the app.
   demo [--jobs N] [--] [repo ...]   Reuse the running app, or build debug and launch it.
+  install [--jobs N]                 Install or update ~/Applications/GitDeck.app.
   verify [--jobs N]                  Run checks required by the current diff.
   clean                              Clean only this worktree's generated outputs.
-  finish --push-main [--jobs N]      Publish, clean task/main outputs, and remove this worktree.
+  finish --push-main [--jobs N]      Publish, update the installed app, and clean the task.
   help                               Show this help.
 
 Builds use 4 parallel jobs by default. Configure a stable local signing identity with:
@@ -172,23 +177,39 @@ resolve_signing_identity() {
 package_app() {
     local swift_binary="$1"
     local signing_identity="$2"
+    local app_output="$3"
+    local display_name="$4"
+    local bundle_identifier="$5"
+    local executable_name="$6"
+    local source_revision="$7"
+    local configuration="$8"
+    local build_channel="$9"
+    local output_parent="${app_output:h}"
+    local app_bundle_name="${app_output:t}"
     local localization_dirs=("$RESOURCE_ROOT"/*.lproj(N))
 
     [ "${#localization_dirs[@]}" -gt 0 ] || die "no localization resources found in $RESOURCE_ROOT."
-    mkdir -p "$DIST_DIR"
+    case "$app_output" in
+        "$APP_OUTPUT"|"$ROLLING_APP_OUTPUT") ;;
+        *) die "refusing to package an unexpected app path: $app_output" ;;
+    esac
+    if [ -L "$app_output" ]; then
+        die "refusing to replace a symbolic link at $app_output."
+    fi
+    mkdir -p "$output_parent"
 
     (
         set -euo pipefail
 
-        local staging_root="$(mktemp -d "$DIST_DIR/.GitDeck-build.XXXXXX")"
-        local staging_app="$staging_root/$APP_BUNDLE_NAME"
-        local previous_app="$staging_root/Previous-$APP_BUNDLE_NAME"
+        local staging_root="$(mktemp -d "$output_parent/.GitDeck-build.XXXXXX")"
+        local staging_app="$staging_root/$app_bundle_name"
+        local previous_app="$staging_root/Previous-$app_bundle_name"
         local install_succeeded=0
         local preserve_staging=0
 
         cleanup_package() {
             if [ -e "$previous_app" ] && [ "$install_succeeded" -ne 1 ]; then
-                if [ ! -e "$APP_OUTPUT" ] && mv "$previous_app" "$APP_OUTPUT"; then
+                if [ ! -e "$app_output" ] && mv "$previous_app" "$app_output"; then
                     echo "Restored the previous app after packaging failed." >&2
                 else
                     preserve_staging=1
@@ -198,7 +219,7 @@ package_app() {
 
             if [ "$preserve_staging" -eq 0 ] && [ -d "$staging_root" ]; then
                 case "$staging_root" in
-                    "$DIST_DIR"/.GitDeck-build.*) rm -r "$staging_root" ;;
+                    "$output_parent"/.GitDeck-build.*) rm -r "$staging_root" ;;
                     *) echo "Refusing to remove unexpected staging path: $staging_root" >&2 ;;
                 esac
             fi
@@ -208,11 +229,15 @@ package_app() {
         trap 'exit 143' TERM
 
         mkdir -p "$staging_app/Contents/MacOS" "$staging_app/Contents/Resources"
-        cp "$swift_binary" "$staging_app/Contents/MacOS/GitDeck"
+        cp "$swift_binary" "$staging_app/Contents/MacOS/$executable_name"
         cp "$INFO_PLIST" "$staging_app/Contents/Info.plist"
         cp "$APP_ICON" "$staging_app/Contents/Resources/GitDeck.icns"
-        plutil -replace CFBundleDisplayName -string "$APP_DISPLAY_NAME" \
-            "$staging_app/Contents/Info.plist"
+        plutil -replace CFBundleDisplayName -string "$display_name" "$staging_app/Contents/Info.plist"
+        plutil -replace CFBundleExecutable -string "$executable_name" "$staging_app/Contents/Info.plist"
+        plutil -replace CFBundleIdentifier -string "$bundle_identifier" "$staging_app/Contents/Info.plist"
+        plutil -insert GitDeckSourceRevision -string "$source_revision" "$staging_app/Contents/Info.plist"
+        plutil -insert GitDeckBuildConfiguration -string "$configuration" "$staging_app/Contents/Info.plist"
+        plutil -insert GitDeckBuildChannel -string "$build_channel" "$staging_app/Contents/Info.plist"
 
         local localization_dir
         for localization_dir in "${localization_dirs[@]}"; do
@@ -220,7 +245,7 @@ package_app() {
             local localized_info_plist="$staging_app/Contents/Resources/${localization_dir:t}/InfoPlist.strings"
             if [ -f "$localized_info_plist" ]; then
                 plutil -convert binary1 "$localized_info_plist"
-                plutil -replace CFBundleDisplayName -string "$APP_DISPLAY_NAME" "$localized_info_plist"
+                plutil -replace CFBundleDisplayName -string "$display_name" "$localized_info_plist"
             fi
         done
 
@@ -228,11 +253,12 @@ package_app() {
         codesign --force --sign "$signing_identity" "$staging_app"
         codesign --verify --strict "$staging_app"
 
-        if [ -e "$APP_OUTPUT" ]; then
-            mv "$APP_OUTPUT" "$previous_app"
+        if [ -e "$app_output" ]; then
+            [ -d "$app_output" ] || die "existing app target is not a directory: $app_output"
+            mv "$app_output" "$previous_app"
         fi
-        if ! mv "$staging_app" "$APP_OUTPUT"; then
-            die "failed to install the newly built app at $APP_OUTPUT."
+        if ! mv "$staging_app" "$app_output"; then
+            die "failed to install the newly built app at $app_output."
         fi
         install_succeeded=1
     )
@@ -246,6 +272,7 @@ build_app() {
     local rust_library="$rust_library_dir/libgitdeck_core.a"
     local macos_deployment_target
     local signing_identity
+    local source_revision
     local cargo_profile_arguments=()
 
     case "$configuration" in
@@ -263,6 +290,7 @@ build_app() {
 
     macos_deployment_target="$(plutil -extract LSMinimumSystemVersion raw "$INFO_PLIST")"
     signing_identity="$(resolve_signing_identity)"
+    source_revision="$(git -C "$PROJECT_ROOT" rev-parse HEAD)"
     if [ "$configuration" = "release" ]; then
         cargo_profile_arguments+=(--release)
     fi
@@ -303,7 +331,16 @@ build_app() {
 
     [ -x "$swift_binary" ] || die "Swift build did not produce $swift_binary."
 
-    package_app "$swift_binary" "$signing_identity"
+    package_app \
+        "$swift_binary" \
+        "$signing_identity" \
+        "$APP_OUTPUT" \
+        "$APP_DISPLAY_NAME" \
+        "$(development_bundle_identifier)" \
+        "$DEVELOPMENT_EXECUTABLE_NAME" \
+        "$source_revision" \
+        "$configuration" \
+        "development"
     echo "$APP_OUTPUT"
 }
 
@@ -315,8 +352,138 @@ build_with_lock() {
     release_lock build
 }
 
-# Demo launches are repository-wide singletons because macOS identifies every
-# worktree build by the same bundle identifier.
+app_metadata_value() {
+    local app_path="$1"
+    local key="$2"
+    plutil -extract "$key" raw "$app_path/Contents/Info.plist" 2>/dev/null || true
+}
+
+release_app_matches_revision() {
+    local source_revision="$1"
+    [ -x "$APP_EXECUTABLE" ] || return 1
+    [ "$(app_metadata_value "$APP_OUTPUT" CFBundleIdentifier)" = \
+        "$(development_bundle_identifier)" ] || return 1
+    [ "$(app_metadata_value "$APP_OUTPUT" CFBundleExecutable)" = \
+        "$DEVELOPMENT_EXECUTABLE_NAME" ] || return 1
+    [ "$(app_metadata_value "$APP_OUTPUT" GitDeckSourceRevision)" = "$source_revision" ] || return 1
+    [ "$(app_metadata_value "$APP_OUTPUT" GitDeckBuildConfiguration)" = "release" ] || return 1
+    [ "$(app_metadata_value "$APP_OUTPUT" GitDeckBuildChannel)" = "development" ] || return 1
+    codesign --verify --strict "$APP_OUTPUT" >/dev/null 2>&1
+}
+
+ensure_release_app() {
+    local source_revision="$1"
+    local jobs="$2"
+
+    if release_app_matches_revision "$source_revision"; then
+        echo "Reusing the verified release app for $source_revision."
+        return
+    fi
+
+    acquire_lock build
+    build_app release "$jobs"
+    release_lock build
+    release_app_matches_revision "$source_revision" || \
+        die "release app does not match source revision $source_revision."
+}
+
+product_bundle_identifier() {
+    plutil -extract CFBundleIdentifier raw "$INFO_PLIST"
+}
+
+development_bundle_identifier() {
+    print -r -- "$(product_bundle_identifier).development"
+}
+
+validate_rolling_app_target() {
+    [ ! -L "$ROLLING_APP_OUTPUT" ] || \
+        die "refusing to manage a symbolic link at $ROLLING_APP_OUTPUT."
+    [ -d "$ROLLING_APP_OUTPUT" ] || \
+        die "installed GitDeck target is not an app directory: $ROLLING_APP_OUTPUT"
+    [ -x "$ROLLING_APP_EXECUTABLE" ] || \
+        die "installed GitDeck executable is missing: $ROLLING_APP_EXECUTABLE"
+    [ "$(app_metadata_value "$ROLLING_APP_OUTPUT" CFBundleExecutable)" = "GitDeck" ] || \
+        die "installed GitDeck has an unexpected executable name."
+    [ "$(app_metadata_value "$ROLLING_APP_OUTPUT" CFBundleIdentifier)" = \
+        "$(product_bundle_identifier)" ] || \
+        die "refusing to replace an app with an unexpected bundle identifier at $ROLLING_APP_OUTPUT."
+    [ "$(app_metadata_value "$ROLLING_APP_OUTPUT" GitDeckBuildChannel)" = "rolling" ] || \
+        die "refusing to replace an app not installed by GitDeck's rolling installer."
+}
+
+rolling_app_is_installed() {
+    if [ ! -e "$ROLLING_APP_OUTPUT" ] && [ ! -L "$ROLLING_APP_OUTPUT" ]; then
+        return 1
+    fi
+    validate_rolling_app_target
+}
+
+install_rolling_app() {
+    local source_revision="$1"
+    local signing_identity
+    local bundle_identifier
+
+    release_app_matches_revision "$source_revision" || \
+        die "cannot install a release app that does not match $source_revision."
+    if [ -e "$ROLLING_APP_OUTPUT" ] || [ -L "$ROLLING_APP_OUTPUT" ]; then
+        validate_rolling_app_target
+    fi
+
+    signing_identity="$(resolve_signing_identity)"
+    bundle_identifier="$(product_bundle_identifier)"
+    package_app \
+        "$APP_EXECUTABLE" \
+        "$signing_identity" \
+        "$ROLLING_APP_OUTPUT" \
+        "GitDeck" \
+        "$bundle_identifier" \
+        "GitDeck" \
+        "$source_revision" \
+        "release" \
+        "rolling"
+    validate_rolling_app_target
+    codesign --verify --strict "$ROLLING_APP_OUTPUT"
+    echo "Installed GitDeck $source_revision at $ROLLING_APP_OUTPUT"
+}
+
+integrated_install_revision() {
+    local head_revision
+    local remote_revision
+    local product_changes
+
+    git -C "$PROJECT_ROOT" remote get-url origin >/dev/null 2>&1 || die "origin remote is required."
+    git -C "$PROJECT_ROOT" fetch origin main
+    head_revision="$(git -C "$PROJECT_ROOT" rev-parse HEAD)"
+    remote_revision="$(git -C "$PROJECT_ROOT" rev-parse origin/main)"
+    [ "$head_revision" = "$remote_revision" ] || \
+        die "install requires HEAD to equal the latest origin/main commit."
+    product_changes="$(git -C "$PROJECT_ROOT" status --porcelain --untracked-files=all -- \
+        rust-core Sources Package.swift app)"
+    [ -z "$product_changes" ] || \
+        die "install refuses uncommitted app source changes; use a clean origin/main product tree."
+    print -r -- "$head_revision"
+}
+
+install_integrated_app() {
+    local jobs="$1"
+    local -x GIT_TERMINAL_PROMPT=0
+    local source_revision
+
+    acquire_lock publish
+    ensure_no_git_operation
+    source_revision="$(integrated_install_revision)"
+    if [ -e "$ROLLING_APP_OUTPUT" ] || [ -L "$ROLLING_APP_OUTPUT" ]; then
+        validate_rolling_app_target
+    fi
+    acquire_lock demo
+    ensure_release_app "$source_revision" "$jobs"
+    install_rolling_app "$source_revision"
+    release_lock demo
+    release_lock publish
+}
+
+# Development launches remain repository-wide singletons, but their bundle and
+# executable identities are separate from the rolling app in ~/Applications.
 app_pids_for_executable() {
     local executable="$1"
     ps -axo pid=,command= | while read -r pid command; do
@@ -492,7 +659,8 @@ validate_cleanup_root() {
 app_executable_for_worktree() {
     local worktree_root="$1"
     local worktree_name="${worktree_root:t}"
-    print -r -- "$worktree_root/dist/GitDeck-$worktree_name.app/Contents/MacOS/GitDeck"
+    print -r -- \
+        "$worktree_root/dist/GitDeck-$worktree_name.app/Contents/MacOS/$DEVELOPMENT_EXECUTABLE_NAME"
 }
 
 ensure_outputs_cleanable() {
@@ -569,7 +737,8 @@ ensure_no_git_operation() {
 }
 
 # Publishing is intentionally resumable: every failure before remote success
-# leaves the task branch/worktree intact, and only a verified push unlocks cleanup.
+# or rolling-app installation leaves the task branch/worktree intact. Only a
+# verified push and successful local update unlock cleanup.
 finish_task() {
     local jobs="$1"
     local -x GIT_TERMINAL_PROMPT=0
@@ -580,6 +749,8 @@ finish_task() {
     local pushed_head=""
     local remote_before=""
     local remote_after=""
+    local update_rolling_app=0
+    local rolling_revision=""
 
     [[ "$branch" == agent/* ]] || die "finish must run from an agent/* task branch."
     [ -n "$main_worktree" ] || die "the main worktree could not be found."
@@ -593,6 +764,9 @@ finish_task() {
         die "commit all task changes before finish."
     [ -z "$(git -C "$main_worktree" status --porcelain --untracked-files=all)" ] || \
         die "the main worktree must be clean before finish."
+    if rolling_app_is_installed; then
+        update_rolling_app=1
+    fi
     ensure_no_git_operation
     acquire_lock demo
     ensure_outputs_cleanable "$task_root"
@@ -638,6 +812,15 @@ finish_task() {
 
     [ "$attempt" -le 3 ] || die "push did not succeed after 3 attempts."
 
+    if [ "$update_rolling_app" -eq 1 ]; then
+        git -C "$PROJECT_ROOT" merge-base --is-ancestor HEAD origin/main || \
+            die "task branch cannot fast-forward to the confirmed origin/main revision."
+        git -C "$PROJECT_ROOT" merge --ff-only origin/main
+        rolling_revision="$(git -C "$PROJECT_ROOT" rev-parse HEAD)"
+        ensure_release_app "$rolling_revision" "$jobs"
+        install_rolling_app "$rolling_revision"
+    fi
+
     git -C "$main_worktree" merge --ff-only origin/main
     clean_finish_outputs_with_lock "$task_root" "$main_worktree"
     [ -z "$(git -C "$task_root" status --porcelain --untracked-files=all)" ] || \
@@ -650,7 +833,11 @@ finish_task() {
     git branch -d "$branch"
     release_lock demo
     release_lock publish
-    echo "Published $pushed_head, cleaned task/main outputs, and removed worktree $task_root"
+    if [ "$update_rolling_app" -eq 1 ]; then
+        echo "Published $pushed_head, installed GitDeck $rolling_revision, cleaned outputs, and removed $task_root"
+    else
+        echo "Published $pushed_head, cleaned task/main outputs, and removed worktree $task_root"
+    fi
 }
 
 cmd_build() {
@@ -699,13 +886,29 @@ cmd_demo() {
         echo "Reused the running GitDeck demo. Close it before rebuilding code changes."
         return
     fi
-    if pgrep -x GitDeck >/dev/null 2>&1; then
+    if pgrep -x "$DEVELOPMENT_EXECUTABLE_NAME" >/dev/null 2>&1; then
         die "another GitDeck build is running; close it before launching this worktree."
     fi
 
     build_with_lock debug "$jobs"
     open_demo "$@"
     release_lock demo
+}
+
+cmd_install() {
+    local jobs="$DEFAULT_JOBS"
+    while [ "$#" -gt 0 ]; do
+        case "$1" in
+            --jobs)
+                [ "$#" -ge 2 ] || usage_error "--jobs requires a value."
+                jobs="$2"
+                shift 2
+                ;;
+            *) usage_error "unknown install argument: $1" ;;
+        esac
+    done
+    validate_jobs "$jobs"
+    install_integrated_app "$jobs"
 }
 
 cmd_verify() {
@@ -760,6 +963,7 @@ fi
 case "$command_name" in
     build) cmd_build "$@" ;;
     demo) cmd_demo "$@" ;;
+    install) cmd_install "$@" ;;
     verify) cmd_verify "$@" ;;
     clean) cmd_clean "$@" ;;
     finish) cmd_finish "$@" ;;

@@ -106,8 +106,10 @@ dist/GitDeck-<worktree-name>.app
 增量构建也会把最新核心打包进应用，同时保留 Swift 编译缓存。
 应用名使用当前 worktree 目录名作为后缀，例如 worktree `sidebar-fetch-navigation` 会生成
 `dist/GitDeck-sidebar-fetch-navigation.app`，便于在 Spotlight、Finder 和运行时区分不同
-功能版本。`clean` 会删除当前 worktree 的完整 `dist/`；成功执行的 `finish --push-main`
-会删除任务 worktree 与主 checkout 的完整构建产物，不会留下本次开发会话生成的应用。
+功能版本。开发包使用独立的 Bundle ID `com.haojiehuang.gitdeck.development` 和可执行文件名
+`GitDeckDemo`，因此不会与常驻滚动版共享运行实例或偏好数据。`clean` 会删除当前 worktree
+的完整 `dist/`；成功执行的 `finish --push-main` 会删除任务 worktree 与主 checkout 的完整
+构建产物，不会留下本次开发会话生成的应用。
 
 未配置证书时使用 ad-hoc 签名；这种签名在每次重建后可能再次触发 macOS 的
 Documents 访问授权。长期本地开发按以下方式创建稳定的本机签名身份：
@@ -128,6 +130,25 @@ git config --local gitdeck.codesignIdentity "GitDeck Local Development"
 钥匙串中，不提交到仓库。不要删除并重新创建该证书，否则 macOS 会把后续构建视为
 新的签名身份。
 
+## 本机常驻滚动版
+
+首次从与最新 `origin/main` 相同、且应用源码没有未提交修改的 checkout 安装：
+
+```bash
+./scripts/gitdeck-dev install
+```
+
+该命令构建 release 包，并原子安装或更新到 `~/Applications/GitDeck.app`。常驻版保留产品
+Bundle ID、可执行文件名 `GitDeck` 和稳定的本机签名，Info.plist 同时记录来源 commit、
+release 配置和 `rolling` 渠道。安装器只会替换带有该渠道标记的 GitDeck，遇到同路径的
+符号链接、其他应用或身份不符的包会拒绝覆盖。
+
+常驻版存在后，每次成功执行 `finish --push-main` 都会在远端确认目标提交已经进入
+`origin/main` 后，用同一份 release 产物自动更新常驻版，再清理任务与主 checkout 的生成
+目录。未验证、未 push 的分支代码不会进入常驻版；`clean` 和 `finish` 也不会删除
+`~/Applications/GitDeck.app`。应用正在运行时不会被强制退出，磁盘上的包完成更新后，
+下次打开使用新版本。
+
 ## 运行
 
 直接弹出目录选择：
@@ -137,7 +158,8 @@ git config --local gitdeck.codesignIdentity "GitDeck Local Development"
 ```
 
 `demo` 默认使用增量 debug 构建。当前 worktree 的 Demo 已在运行时会复用同一个实例，
-通过 macOS 打开事件传入新的仓库；修改代码后先关闭它，再次运行命令即可重建。
+通过 macOS 打开事件传入新的仓库；修改代码后先关闭它，再次运行命令即可重建。开发 Demo
+之间仍保持单实例，但可以和 `~/Applications/GitDeck.app` 同时运行。
 
 打开指定仓库：
 
@@ -161,7 +183,7 @@ git config --local gitdeck.codesignIdentity "GitDeck Local Development"
 
 ```bash
 GITDECK_GIT_PATH=/opt/homebrew/bin/git \
-  ./dist/GitDeck-*.app/Contents/MacOS/GitDeck /path/to/repository
+  ./dist/GitDeck-*.app/Contents/MacOS/GitDeckDemo /path/to/repository
 ```
 
 ## 清理构建产物
@@ -172,8 +194,9 @@ GITDECK_GIT_PATH=/opt/homebrew/bin/git \
 ./scripts/gitdeck-dev clean
 ```
 
-该命令只清理当前 worktree 的产物，不会删除其他并行 Agent worktree 的缓存。运行中的
-当前 Demo 会阻止清理，避免删除正在使用的可执行文件。
+该命令只清理当前 worktree 的产物，不会删除其他并行 Agent worktree 的缓存或
+`~/Applications/GitDeck.app`。运行中的当前 Demo 会阻止清理，避免删除正在使用的
+可执行文件。
 
 ## 开发自动化
 
@@ -188,16 +211,16 @@ GITDECK_GIT_PATH=/opt/homebrew/bin/git \
 占用当前前台 App；多个 worktree 的构建与 smoke 仍由仓库级锁控制资源并发。
 
 用户明确授权当前任务 push 后，Agent 使用以下单一命令执行 fetch、rebase、验证、
-push、并发更新重试，并在远端确认成功后清理任务 worktree、主 checkout 的全部构建产物
-和本地任务分支：
+push、并发更新重试；如果本机已经安装常驻滚动版，则在远端确认成功后先把它更新到最新
+`origin/main`，再清理任务 worktree、主 checkout 的全部构建产物和本地任务分支：
 
 ```bash
 ./scripts/gitdeck-dev finish --push-main
 ```
 
-任务或主 checkout 的 Demo 正在运行时，命令会在 push 前要求先关闭。冲突、验证失败或
-push 失败时会保留任务 worktree，便于诊断和恢复；不会 force push `main`，也不会清理
-其他并行任务 worktree 的构建产物。
+任务或主 checkout 的 Demo 正在运行时，命令会在 push 前要求先关闭；常驻滚动版不会阻止
+该流程。冲突、验证失败、push 失败或常驻版更新失败时会保留任务 worktree，便于诊断和
+恢复；不会 force push `main`，也不会清理其他并行任务 worktree 的构建产物。
 
 ## Demo 边界
 
