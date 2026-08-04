@@ -29,6 +29,13 @@ private enum MainSplitLayout {
     static let preferredInspectorWidth: CGFloat = 410
 }
 
+private enum RepositoryRadarLayout {
+    static let barHeight: CGFloat = 72
+    static let cardHeight: CGFloat = 60
+    static let cardWidth: CGFloat = 350
+    static let relativeTimeRefreshInterval: TimeInterval = 60
+}
+
 private struct SidebarViewState {
     let expandedNodeIDs: Set<String>
     let scrollOriginY: CGFloat
@@ -149,6 +156,25 @@ private final class SearchResultCellView: NSTableCellView {
     }
 }
 
+private final class RepositoryRadarButton: NSButton {
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        guard !isHidden, alphaValue > 0, isEnabled, bounds.contains(point) else {
+            return nil
+        }
+        return self
+    }
+}
+
+private struct RepositoryRadarRefreshTarget {
+    let sessionID: UUID
+    let root: String
+}
+
+private struct RepositoryRadarRefreshUpdate {
+    let sessionID: UUID
+    let snapshot: RepositorySnapshot
+}
+
 private struct ScheduledFetchTarget {
     let sessionID: UUID
     let repositoryName: String
@@ -186,6 +212,7 @@ final class MainWindowController: NSWindowController {
     private var pendingSidebarScrollAnchor: SidebarScrollAnchor?
     private var scheduledFetchTimers: [UUID: Timer] = [:]
     private var nextScheduledFetchDates: [UUID: Date] = [:]
+    private var repositoryRadarDisplayTimer: Timer?
 
     private var activeSession: RepositorySession? {
         repositorySessions.first(where: { $0.id == activeSessionID })
@@ -244,6 +271,7 @@ final class MainWindowController: NSWindowController {
 
     private let isoDateFormatter = ISO8601DateFormatter()
     private let displayDateFormatter = DateFormatter()
+    private let repositoryRadarRelativeDateFormatter = RelativeDateTimeFormatter()
 
     init(localizer: Localizer) {
         self.localizer = localizer
@@ -258,10 +286,12 @@ final class MainWindowController: NSWindowController {
         super.init(window: window)
         buildInterface()
         applyLocalization()
+        startRepositoryRadarDisplayTimer()
     }
 
     deinit {
         scheduledFetchTimers.values.forEach { $0.invalidate() }
+        repositoryRadarDisplayTimer?.invalidate()
     }
 
     @available(*, unavailable)
@@ -300,7 +330,9 @@ final class MainWindowController: NSWindowController {
             repositoryTabBar.topAnchor.constraint(equalTo: content.topAnchor),
             repositoryTabBar.leadingAnchor.constraint(equalTo: content.leadingAnchor),
             repositoryTabBar.trailingAnchor.constraint(equalTo: content.trailingAnchor),
-            repositoryTabBar.heightAnchor.constraint(equalToConstant: 38),
+            repositoryTabBar.heightAnchor.constraint(
+                equalToConstant: RepositoryRadarLayout.barHeight
+            ),
 
             topBar.topAnchor.constraint(equalTo: repositoryTabBar.bottomAnchor),
             topBar.leadingAnchor.constraint(equalTo: content.leadingAnchor),
@@ -393,8 +425,8 @@ final class MainWindowController: NSWindowController {
                 equalTo: addRepositoryTabButton.leadingAnchor,
                 constant: -5
             ),
-            scrollView.topAnchor.constraint(equalTo: visual.topAnchor, constant: 3),
-            scrollView.bottomAnchor.constraint(equalTo: visual.bottomAnchor, constant: -3),
+            scrollView.topAnchor.constraint(equalTo: visual.topAnchor, constant: 5),
+            scrollView.bottomAnchor.constraint(equalTo: visual.bottomAnchor, constant: -5),
 
             addRepositoryTabButton.trailingAnchor.constraint(
                 equalTo: visual.trailingAnchor,
@@ -539,6 +571,8 @@ final class MainWindowController: NSWindowController {
     }
 
     private func rebuildRepositoryTabs() {
+        let scrollView = repositoryTabStack.enclosingScrollView
+        let previousScrollOrigin = scrollView?.contentView.bounds.origin
         repositoryTabStack.arrangedSubviews.forEach { view in
             repositoryTabStack.removeArrangedSubview(view)
             view.removeFromSuperview()
@@ -548,30 +582,78 @@ final class MainWindowController: NSWindowController {
             let isActive = session.id == activeSessionID
             let container = NSBox()
             container.boxType = .custom
-            container.cornerRadius = 6
-            container.borderWidth = 1
+            container.cornerRadius = 8
+            container.borderWidth = isActive ? 1.5 : 1
             container.borderColor = isActive
-                ? NSColor.controlAccentColor.withAlphaComponent(0.55)
+                ? NSColor.controlAccentColor.withAlphaComponent(0.75)
                 : NSColor.separatorColor
             container.fillColor = isActive
-                ? NSColor.controlAccentColor.withAlphaComponent(0.15)
-                : NSColor.clear
+                ? NSColor.controlAccentColor.withAlphaComponent(0.14)
+                : NSColor.controlBackgroundColor.withAlphaComponent(0.5)
 
-            let selectButton = NSButton(
-                title: session.info.name,
+            let selectButton = RepositoryRadarButton(
+                title: "",
                 target: self,
                 action: #selector(selectRepositoryTab(_:))
             )
             selectButton.identifier = NSUserInterfaceItemIdentifier(session.id.uuidString)
             selectButton.isBordered = false
-            selectButton.font = .systemFont(ofSize: 11.5, weight: isActive ? .semibold : .regular)
-            selectButton.lineBreakMode = .byTruncatingMiddle
-            selectButton.toolTip = session.info.root
             selectButton.isEnabled = !isBusy
-            let selectButtonWidth = min(
-                max(selectButton.intrinsicContentSize.width, 64),
-                180
+            selectButton.translatesAutoresizingMaskIntoConstraints = false
+
+            let titleLabel = NSTextField(labelWithString: session.info.name)
+            titleLabel.font = .systemFont(ofSize: 12.5, weight: .semibold)
+            titleLabel.maximumNumberOfLines = 1
+            titleLabel.lineBreakMode = .byTruncatingMiddle
+            titleLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+
+            let branchLabel = NSTextField(
+                labelWithString: session.snapshot.currentBranch ?? "HEAD"
             )
+            branchLabel.font = .systemFont(ofSize: 10.5)
+            branchLabel.textColor = .secondaryLabelColor
+            branchLabel.maximumNumberOfLines = 1
+            branchLabel.lineBreakMode = .byTruncatingMiddle
+            branchLabel.alignment = .right
+            branchLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+
+            let header = NSStackView(views: [titleLabel, branchLabel])
+            header.orientation = .horizontal
+            header.alignment = .firstBaseline
+            header.distribution = .fill
+            header.spacing = 8
+
+            let radarStatusLabel = NSTextField(labelWithAttributedString: radarStatus(for: session))
+            radarStatusLabel.maximumNumberOfLines = 1
+            radarStatusLabel.lineBreakMode = .byTruncatingTail
+
+            let cardContent = NSStackView(views: [header, radarStatusLabel])
+            cardContent.orientation = .vertical
+            cardContent.alignment = .leading
+            cardContent.spacing = 4
+            cardContent.translatesAutoresizingMaskIntoConstraints = false
+            selectButton.addSubview(cardContent)
+
+            let accessibilityLabel = radarAccessibilityLabel(for: session)
+            selectButton.toolTip = localizer.text(
+                "tabs.radar.tooltip",
+                arguments: [
+                    "root": session.info.root,
+                    "status": accessibilityLabel
+                ]
+            )
+            selectButton.setAccessibilityLabel(
+                isActive
+                    ? localizer.text(
+                        "tabs.radar.currentAccessibility",
+                        arguments: ["status": accessibilityLabel]
+                    )
+                    : accessibilityLabel
+            )
+            selectButton.setAccessibilityHelp(session.info.root)
+            [titleLabel, branchLabel, radarStatusLabel].forEach {
+                $0.setAccessibilityElement(false)
+            }
 
             let closeButton = NSButton(
                 image: NSImage(
@@ -584,25 +666,36 @@ final class MainWindowController: NSWindowController {
             closeButton.identifier = NSUserInterfaceItemIdentifier(session.id.uuidString)
             closeButton.isBordered = false
             closeButton.imageScaling = .scaleProportionallyDown
-            closeButton.setAccessibilityLabel(localizer.text("tabs.close.accessibility"))
+            let closeDescription = localizer.text(
+                "tabs.close.accessibility",
+                arguments: ["repository": session.info.name]
+            )
+            closeButton.toolTip = closeDescription
+            closeButton.setAccessibilityLabel(closeDescription)
             closeButton.isEnabled = !isBusy
+            closeButton.translatesAutoresizingMaskIntoConstraints = false
 
-            let content = NSStackView(views: [selectButton, closeButton])
-            content.orientation = .horizontal
-            content.alignment = .centerY
-            content.spacing = 2
-            content.edgeInsets = NSEdgeInsets(top: 2, left: 7, bottom: 2, right: 4)
-            content.setContentHuggingPriority(.required, for: .horizontal)
-            content.translatesAutoresizingMaskIntoConstraints = false
-            container.addSubview(content)
+            container.addSubview(selectButton)
+            container.addSubview(closeButton)
             NSLayoutConstraint.activate([
-                content.leadingAnchor.constraint(equalTo: container.leadingAnchor),
-                content.trailingAnchor.constraint(equalTo: container.trailingAnchor),
-                content.topAnchor.constraint(equalTo: container.topAnchor),
-                content.bottomAnchor.constraint(equalTo: container.bottomAnchor),
-                container.heightAnchor.constraint(equalToConstant: 28),
-                selectButton.widthAnchor.constraint(equalToConstant: selectButtonWidth),
-                closeButton.widthAnchor.constraint(equalToConstant: 18)
+                container.widthAnchor.constraint(equalToConstant: RepositoryRadarLayout.cardWidth),
+                container.heightAnchor.constraint(equalToConstant: RepositoryRadarLayout.cardHeight),
+
+                selectButton.leadingAnchor.constraint(equalTo: container.leadingAnchor),
+                selectButton.trailingAnchor.constraint(equalTo: closeButton.leadingAnchor),
+                selectButton.topAnchor.constraint(equalTo: container.topAnchor),
+                selectButton.bottomAnchor.constraint(equalTo: container.bottomAnchor),
+
+                cardContent.leadingAnchor.constraint(equalTo: selectButton.leadingAnchor, constant: 10),
+                cardContent.trailingAnchor.constraint(equalTo: selectButton.trailingAnchor, constant: -5),
+                cardContent.centerYAnchor.constraint(equalTo: selectButton.centerYAnchor),
+                header.widthAnchor.constraint(equalTo: cardContent.widthAnchor),
+                radarStatusLabel.widthAnchor.constraint(equalTo: cardContent.widthAnchor),
+
+                closeButton.trailingAnchor.constraint(equalTo: container.trailingAnchor, constant: -6),
+                closeButton.topAnchor.constraint(equalTo: container.topAnchor, constant: 6),
+                closeButton.widthAnchor.constraint(equalToConstant: 18),
+                closeButton.heightAnchor.constraint(equalToConstant: 18)
             ])
             repositoryTabStack.addArrangedSubview(container)
         }
@@ -611,6 +704,140 @@ final class MainWindowController: NSWindowController {
         trailingSpacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
         trailingSpacer.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         repositoryTabStack.addArrangedSubview(trailingSpacer)
+
+        guard let scrollView, let previousScrollOrigin else { return }
+        scrollView.documentView?.layoutSubtreeIfNeeded()
+        let maximumOffset = max(
+            0,
+            (scrollView.documentView?.bounds.width ?? 0) - scrollView.contentView.bounds.width
+        )
+        scrollView.contentView.scroll(
+            to: NSPoint(x: min(previousScrollOrigin.x, maximumOffset), y: 0)
+        )
+        scrollView.reflectScrolledClipView(scrollView.contentView)
+    }
+
+    private func radarStatus(for session: RepositorySession) -> NSAttributedString {
+        let snapshot = session.snapshot
+        let status = NSMutableAttributedString()
+        func append(_ value: String, color: NSColor, weight: NSFont.Weight = .regular) {
+            if status.length > 0 {
+                status.append(NSAttributedString(string: "  "))
+            }
+            status.append(
+                NSAttributedString(
+                    string: value,
+                    attributes: [
+                        .font: NSFont.systemFont(ofSize: 10.5, weight: weight),
+                        .foregroundColor: color
+                    ]
+                )
+            )
+        }
+
+        append(
+            localizer.text(snapshot.isClean ? "tabs.radar.clean" : "tabs.radar.dirty"),
+            color: snapshot.isClean ? .secondaryLabelColor : .systemOrange,
+            weight: snapshot.isClean ? .regular : .medium
+        )
+        append(
+            "↑\(snapshot.ahead)",
+            color: snapshot.ahead > 0 ? .systemGreen : .tertiaryLabelColor,
+            weight: snapshot.ahead > 0 ? .medium : .regular
+        )
+        append(
+            "↓\(snapshot.behind)",
+            color: snapshot.behind > 0 ? .systemBlue : .tertiaryLabelColor,
+            weight: snapshot.behind > 0 ? .medium : .regular
+        )
+        if snapshot.ahead > 0 {
+            append(
+                localizer.text("tabs.radar.pushNeeded"),
+                color: .systemOrange,
+                weight: .medium
+            )
+        } else if snapshot.upstream == nil {
+            append(localizer.text("tabs.radar.noUpstream"), color: .systemOrange)
+        }
+
+        let fetch = radarFetchPresentation(for: snapshot.lastFetchTimestamp)
+        append(fetch.text, color: fetch.needsAttention ? .systemOrange : .secondaryLabelColor)
+        append(
+            localizer.text(
+                "tabs.radar.worktreesCompact",
+                arguments: ["count": String(snapshot.worktrees.count)]
+            ),
+            color: .secondaryLabelColor
+        )
+        return status
+    }
+
+    private func radarAccessibilityLabel(for session: RepositorySession) -> String {
+        let snapshot = session.snapshot
+        let pushStatus: String
+        if snapshot.ahead > 0 {
+            pushStatus = localizer.text("tabs.radar.pushNeeded")
+        } else if snapshot.upstream == nil {
+            pushStatus = localizer.text("tabs.radar.noUpstream")
+        } else {
+            pushStatus = localizer.text("tabs.radar.noPushNeeded")
+        }
+        return localizer.text(
+            "tabs.radar.accessibility",
+            arguments: [
+                "repository": session.info.name,
+                "branch": snapshot.currentBranch ?? "HEAD",
+                "cleanliness": localizer.text(
+                    snapshot.isClean ? "tabs.radar.clean" : "tabs.radar.dirty"
+                ),
+                "ahead": String(snapshot.ahead),
+                "behind": String(snapshot.behind),
+                "push": pushStatus,
+                "fetch": radarFetchPresentation(for: snapshot.lastFetchTimestamp).text,
+                "worktrees": String(snapshot.worktrees.count)
+            ]
+        )
+    }
+
+    private func radarFetchPresentation(
+        for timestamp: UInt64?
+    ) -> (text: String, needsAttention: Bool) {
+        guard let timestamp else {
+            return (localizer.text("tabs.radar.fetchNever"), true)
+        }
+        let now = Date()
+        let date = Date(timeIntervalSince1970: TimeInterval(timestamp))
+        let elapsed = max(0, now.timeIntervalSince(date))
+        if elapsed < 60 {
+            return (localizer.text("tabs.radar.fetchJustNow"), false)
+        }
+        let relativeDate = min(date, now)
+        let age = repositoryRadarRelativeDateFormatter.localizedString(
+            for: relativeDate,
+            relativeTo: now
+        )
+        return (
+            localizer.text("tabs.radar.fetchAge", arguments: ["age": age]),
+            elapsed >= 24 * 60 * 60
+        )
+    }
+
+    private func startRepositoryRadarDisplayTimer() {
+        guard !AppLaunchOptions.isHeadlessSmoke else { return }
+        let timer = Timer(
+            timeInterval: RepositoryRadarLayout.relativeTimeRefreshInterval,
+            target: self,
+            selector: #selector(refreshRepositoryRadarRelativeTimes(_:)),
+            userInfo: nil,
+            repeats: true
+        )
+        repositoryRadarDisplayTimer = timer
+        RunLoop.main.add(timer, forMode: .common)
+    }
+
+    @objc private func refreshRepositoryRadarRelativeTimes(_ timer: Timer) {
+        guard timer === repositoryRadarDisplayTimer, !repositorySessions.isEmpty else { return }
+        rebuildRepositoryTabs()
     }
 
     @objc private func selectRepositoryTab(_ sender: NSButton) {
@@ -623,6 +850,7 @@ final class MainWindowController: NSWindowController {
         activeSessionID = id
         persistRepositorySession()
         renderActiveSession()
+        refreshRepository()
     }
 
     @objc private func closeRepositoryTab(_ sender: NSButton) {
@@ -1289,6 +1517,11 @@ final class MainWindowController: NSWindowController {
         displayDateFormatter.timeZone = .autoupdatingCurrent
         displayDateFormatter.dateStyle = .short
         displayDateFormatter.timeStyle = .short
+        repositoryRadarRelativeDateFormatter.locale = Locale(
+            identifier: localizer.languageCode
+        )
+        repositoryRadarRelativeDateFormatter.unitsStyle = .abbreviated
+        repositoryRadarRelativeDateFormatter.dateTimeStyle = .numeric
 
         if let detail = displayedCommitDetail {
             renderInspectorDetail(detail)
@@ -1462,9 +1695,43 @@ final class MainWindowController: NSWindowController {
         }
     }
 
-    func refreshActiveRepository() {
-        guard !isBusy, activeSession != nil else { return }
+    func refreshRepositories() {
+        guard !isBusy, let activeSessionID else { return }
+        let radarTargets = repositorySessions.compactMap {
+            session -> RepositoryRadarRefreshTarget? in
+            guard session.id != activeSessionID else { return nil }
+            return RepositoryRadarRefreshTarget(
+                sessionID: session.id,
+                root: session.info.root
+            )
+        }
         refreshRepository()
+        guard !radarTargets.isEmpty else { return }
+
+        DispatchQueue.global(qos: .utility).async { [weak self] in
+            guard let self else { return }
+            let updates = radarTargets.compactMap { target -> RepositoryRadarRefreshUpdate? in
+                guard let snapshot = try? self.core.snapshot(path: target.root, limit: 0) else {
+                    return nil
+                }
+                return RepositoryRadarRefreshUpdate(
+                    sessionID: target.sessionID,
+                    snapshot: snapshot
+                )
+            }
+
+            DispatchQueue.main.async {
+                for update in updates {
+                    guard let session = self.repositorySessions.first(where: {
+                        $0.id == update.sessionID
+                    }), session.id != self.activeSessionID else {
+                        continue
+                    }
+                    session.snapshot = update.snapshot
+                }
+                self.rebuildRepositoryTabs()
+            }
+        }
     }
 
     private func refreshRepository() {

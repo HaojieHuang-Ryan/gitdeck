@@ -13,7 +13,19 @@
 "menu.quit" = "Quit GitDeck";
 
 "tabs.add.tooltip" = "Open another Git repository in a new tab. Example: add ~/Projects/api beside ~/Projects/web.";
-"tabs.close.accessibility" = "Close repository tab";
+"tabs.close.accessibility" = "Close the {repository} repository card";
+"tabs.radar.clean" = "Clean";
+"tabs.radar.dirty" = "Dirty";
+"tabs.radar.pushNeeded" = "Push needed";
+"tabs.radar.noPushNeeded" = "No push needed";
+"tabs.radar.noUpstream" = "No upstream";
+"tabs.radar.fetchNever" = "Never fetched";
+"tabs.radar.fetchJustNow" = "Fetched just now";
+"tabs.radar.fetchAge" = "Fetched {age}";
+"tabs.radar.worktreesCompact" = "WT {count}";
+"tabs.radar.accessibility" = "{repository}, branch {branch}, {cleanliness}, {ahead} ahead, {behind} behind, {push}, {fetch}, {worktrees} worktrees";
+"tabs.radar.currentAccessibility" = "Current repository, {status}";
+"tabs.radar.tooltip" = "{root}\n{status}";
 
 "gitIdentity.button.tooltip" = "Open Git identity and scheduled Fetch settings for the current repository.";
 "gitIdentity.button.accessibility" = "Git identity and repository Fetch settings";

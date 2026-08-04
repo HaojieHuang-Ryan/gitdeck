@@ -13,7 +13,19 @@
 "menu.quit" = "退出 GitDeck";
 
 "tabs.add.tooltip" = "在当前窗口的新标签中打开另一个 Git 代码仓。例如：在 ~/Projects/web 旁加入 ~/Projects/api。";
-"tabs.close.accessibility" = "关闭代码仓标签";
+"tabs.close.accessibility" = "关闭 {repository} 代码仓卡片";
+"tabs.radar.clean" = "干净";
+"tabs.radar.dirty" = "有修改";
+"tabs.radar.pushNeeded" = "待推送";
+"tabs.radar.noPushNeeded" = "无需推送";
+"tabs.radar.noUpstream" = "未设上游";
+"tabs.radar.fetchNever" = "未 Fetch";
+"tabs.radar.fetchJustNow" = "刚刚 Fetch";
+"tabs.radar.fetchAge" = "Fetch {age}";
+"tabs.radar.worktreesCompact" = "WT {count}";
+"tabs.radar.accessibility" = "{repository}，分支 {branch}，{cleanliness}，领先 {ahead}，落后 {behind}，{push}，{fetch}，{worktrees} 个 Worktree";
+"tabs.radar.currentAccessibility" = "当前代码仓，{status}";
+"tabs.radar.tooltip" = "{root}\n{status}";
 
 "gitIdentity.button.tooltip" = "打开 Git 身份与当前代码仓的定时 Fetch 设置。";
 "gitIdentity.button.accessibility" = "Git 身份与代码仓 Fetch 设置";

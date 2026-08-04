@@ -75,7 +75,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationDidBecomeActive(_ notification: Notification) {
         guard !AppLaunchOptions.isHeadlessSmoke else { return }
-        mainWindowController?.refreshActiveRepository()
+        mainWindowController?.refreshRepositories()
     }
 
     func application(_ sender: NSApplication, openFiles filenames: [String]) {

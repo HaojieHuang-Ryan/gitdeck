@@ -111,6 +111,7 @@ struct RepositorySnapshot {
     ahead: usize,
     behind: usize,
     is_clean: bool,
+    last_fetch_timestamp: Option<u64>,
     commits: Vec<CommitSummary>,
     references: Vec<ReferenceSummary>,
     worktrees: Vec<WorktreeSummary>,
@@ -572,6 +573,41 @@ fn set_git_identity(update: &GitIdentityUpdate) -> Result<GitIdentity, CoreError
     })
 }
 
+fn file_modified_timestamp(path: &Path) -> Option<u64> {
+    path.metadata()
+        .ok()?
+        .modified()
+        .ok()?
+        .duration_since(UNIX_EPOCH)
+        .ok()
+        .map(|duration| duration.as_secs())
+}
+
+fn last_fetch_timestamp(root: &Path) -> Option<u64> {
+    let common_dir = try_git(
+        root,
+        &["rev-parse".to_string(), "--git-common-dir".to_string()],
+    )?;
+    let common_dir = PathBuf::from(common_dir);
+    let common_dir = if common_dir.is_absolute() {
+        common_dir
+    } else {
+        root.join(common_dir)
+    };
+    let mut latest = file_modified_timestamp(&common_dir.join("FETCH_HEAD"));
+    if let Ok(entries) = std::fs::read_dir(common_dir.join("worktrees")) {
+        for fetch_head in entries
+            .filter_map(Result::ok)
+            .map(|entry| entry.path().join("FETCH_HEAD"))
+        {
+            if let Some(timestamp) = file_modified_timestamp(&fetch_head) {
+                latest = Some(latest.map_or(timestamp, |current| current.max(timestamp)));
+            }
+        }
+    }
+    latest
+}
+
 fn repository_snapshot(path: &str, commit_limit: u32) -> Result<RepositorySnapshot, CoreError> {
     let root = repository_root(path)?;
     let head_oid = try_git(
@@ -604,7 +640,9 @@ fn repository_snapshot(path: &str, commit_limit: u32) -> Result<RepositorySnapsh
     .filter(|value| !value.is_empty());
     let (ahead, behind) = ahead_behind(&root, upstream.as_deref());
 
-    let commits = if let Some(head) = head_oid.as_deref() {
+    let commits = if commit_limit > 0
+        && let Some(head) = head_oid.as_deref()
+    {
         load_commits(
             &root,
             head,
@@ -640,6 +678,7 @@ fn repository_snapshot(path: &str, commit_limit: u32) -> Result<RepositorySnapsh
         ahead,
         behind,
         is_clean: is_clean(&root),
+        last_fetch_timestamp: last_fetch_timestamp(&root),
         commits,
         references,
         worktrees,
@@ -3004,6 +3043,7 @@ pub unsafe extern "C" fn gr_discover_repository(path: *const c_char) -> *mut c_c
 
 #[unsafe(no_mangle)]
 /// Returns a JSON snapshot of the repository at `path`.
+/// A `commit_limit` of zero omits commits while retaining repository status data.
 ///
 /// # Safety
 ///

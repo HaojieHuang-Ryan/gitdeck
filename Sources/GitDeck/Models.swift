@@ -47,6 +47,7 @@ struct RepositorySnapshot: Decodable {
     let ahead: Int
     let behind: Int
     let isClean: Bool
+    let lastFetchTimestamp: UInt64?
     let commits: [CommitSummary]
     let references: [ReferenceSummary]
     let worktrees: [WorktreeSummary]
