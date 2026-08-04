@@ -16,6 +16,11 @@ private enum RemoteBranchFavoritesDefaults {
     static let repositoriesKey = "GitDeck.RemoteBranchFavorites.ByRepository"
 }
 
+private enum RepositorySessionDefaults {
+    static let rootsKey = "GitDeck.RepositorySession.Roots"
+    static let activeRootKey = "GitDeck.RepositorySession.ActiveRoot"
+}
+
 private enum MainSplitLayout {
     static let minimumSidebarWidth: CGFloat = 180
     static let minimumCommitListWidth: CGFloat = 400
@@ -616,6 +621,7 @@ final class MainWindowController: NSWindowController {
             return
         }
         activeSessionID = id
+        persistRepositorySession()
         renderActiveSession()
     }
 
@@ -642,6 +648,7 @@ final class MainWindowController: NSWindowController {
                 activeSessionID = repositorySessions[min(index, repositorySessions.count - 1)].id
             }
         }
+        persistRepositorySession()
         renderActiveSession()
     }
 
@@ -1361,7 +1368,7 @@ final class MainWindowController: NSWindowController {
         loadRepositories(paths: panel.urls.map(\.path))
     }
 
-    func loadRepositories(paths: [String]) {
+    func loadRepositories(paths: [String], preferredActiveRoot: String? = nil) {
         guard !paths.isEmpty else { return }
         setBusy(true, statusKey: "status.loadingRepository")
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
@@ -1390,6 +1397,13 @@ final class MainWindowController: NSWindowController {
                             self.resetScheduledFetchTimer(for: session)
                         }
                     }
+                    if let preferredActiveRoot,
+                       let preferredSession = self.repositorySessions.first(where: {
+                           $0.info.root == preferredActiveRoot
+                       }) {
+                        self.activeSessionID = preferredSession.id
+                    }
+                    self.persistRepositorySession()
                     self.renderActiveSession()
                     self.setBusy(false)
                 }
@@ -1402,20 +1416,80 @@ final class MainWindowController: NSWindowController {
         }
     }
 
+    func restoreRepositorySession(fallbackPath: String?) -> Bool {
+        guard !AppLaunchOptions.isHeadlessSmoke else { return false }
+        let defaults = UserDefaults.standard
+        var seenRoots: Set<String> = []
+        let storedRoots = (defaults.stringArray(forKey: RepositorySessionDefaults.rootsKey) ?? [])
+            .filter { root in
+                var isDirectory: ObjCBool = false
+                return seenRoots.insert(root).inserted
+                    && FileManager.default.fileExists(atPath: root, isDirectory: &isDirectory)
+                    && isDirectory.boolValue
+            }
+        if !storedRoots.isEmpty {
+            loadRepositories(
+                paths: storedRoots,
+                preferredActiveRoot: defaults.string(
+                    forKey: RepositorySessionDefaults.activeRootKey
+                )
+            )
+            return true
+        }
+        guard let fallbackPath else { return false }
+        var isDirectory: ObjCBool = false
+        guard FileManager.default.fileExists(
+            atPath: fallbackPath,
+            isDirectory: &isDirectory
+        ), isDirectory.boolValue else {
+            return false
+        }
+        loadRepositories(paths: [fallbackPath])
+        return true
+    }
+
+    private func persistRepositorySession() {
+        guard !AppLaunchOptions.isHeadlessSmoke else { return }
+        let defaults = UserDefaults.standard
+        defaults.set(
+            repositorySessions.map(\.info.root),
+            forKey: RepositorySessionDefaults.rootsKey
+        )
+        if let activeRoot = activeSession?.info.root {
+            defaults.set(activeRoot, forKey: RepositorySessionDefaults.activeRootKey)
+        } else {
+            defaults.removeObject(forKey: RepositorySessionDefaults.activeRootKey)
+        }
+    }
+
+    func refreshActiveRepository() {
+        guard !isBusy, activeSession != nil else { return }
+        refreshRepository()
+    }
+
     private func refreshRepository() {
         guard let session = activeSession else { return }
         let sessionID = session.id
         let root = session.info.root
         let followsCurrentBranch = session.followsCurrentBranch
         let historyRevision = session.historyRevision
+        let historyReferenceID = session.historyReferenceID
         setBusy(true, statusKey: "status.loadingRepository")
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             guard let self else { return }
             do {
                 let snapshot = try self.core.snapshot(path: root)
-                let commits = followsCurrentBranch
+                let refreshedReference = historyReferenceID.flatMap { referenceID in
+                    snapshot.references.first(where: { $0.fullName == referenceID })
+                }
+                let shouldFollowCurrentBranch = followsCurrentBranch
+                    || (historyReferenceID != nil && refreshedReference == nil)
+                let commits = shouldFollowCurrentBranch
                     ? snapshot.commits
-                    : try self.core.commitHistory(path: root, revision: historyRevision)
+                    : try self.core.commitHistory(
+                        path: root,
+                        revision: refreshedReference?.oid ?? historyRevision
+                    )
                 DispatchQueue.main.async {
                     guard let session = self.repositorySessions.first(where: {
                         $0.id == sessionID
@@ -1423,7 +1497,7 @@ final class MainWindowController: NSWindowController {
                         self.setBusy(false)
                         return
                     }
-                    if followsCurrentBranch {
+                    if shouldFollowCurrentBranch {
                         session.followCurrent(snapshot: snapshot)
                     } else {
                         session.snapshot = snapshot

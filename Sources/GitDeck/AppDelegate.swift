@@ -2,9 +2,38 @@ import AppKit
 
 enum AppLaunchOptions {
     static let headlessSmokeArgument = "--gitdeck-headless-smoke"
+    static let terminateRunningApplicationArgument = "--gitdeck-terminate-running-application"
+    static let restoreRepositorySessionArgument = "--gitdeck-restore-repository-session"
 
     static var isHeadlessSmoke: Bool {
         CommandLine.arguments.contains(headlessSmokeArgument)
+    }
+
+    static var repositorySessionFallbackPath: String? {
+        let arguments = CommandLine.arguments
+        guard let argumentIndex = arguments.firstIndex(of: restoreRepositorySessionArgument),
+              arguments.indices.contains(argumentIndex + 1) else {
+            return nil
+        }
+        return arguments[argumentIndex + 1]
+    }
+
+    static var repositoryPaths: [String] {
+        let arguments = CommandLine.arguments
+        var paths: [String] = []
+        var argumentIndex = 1
+        while argumentIndex < arguments.count {
+            let argument = arguments[argumentIndex]
+            if argument == restoreRepositorySessionArgument {
+                argumentIndex += 2
+                continue
+            }
+            if argument != headlessSmokeArgument && !argument.hasPrefix("-psn_") {
+                paths.append(argument)
+            }
+            argumentIndex += 1
+        }
+        return paths
     }
 }
 
@@ -27,19 +56,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             NSApp.activate(ignoringOtherApps: true)
         }
 
-        let commandLinePaths = CommandLine.arguments.dropFirst().filter {
-            !$0.hasPrefix("-psn_") && $0 != AppLaunchOptions.headlessSmokeArgument
-        }
-        let repositoryPaths = pendingRepositoryPaths + commandLinePaths
+        let repositoryPaths = pendingRepositoryPaths + AppLaunchOptions.repositoryPaths
         pendingRepositoryPaths.removeAll()
         if !repositoryPaths.isEmpty {
             controller.loadRepositories(paths: repositoryPaths)
+        } else if !AppLaunchOptions.isHeadlessSmoke,
+                  controller.restoreRepositorySession(
+                      fallbackPath: AppLaunchOptions.repositorySessionFallbackPath
+                  ) {
+            return
         } else if !AppLaunchOptions.isHeadlessSmoke {
             DispatchQueue.main.async { [weak self, weak controller] in
                 guard let self, let controller, !self.receivedOpenRequest else { return }
                 controller.openRepository(nil)
             }
         }
+    }
+
+    func applicationDidBecomeActive(_ notification: Notification) {
+        guard !AppLaunchOptions.isHeadlessSmoke else { return }
+        mainWindowController?.refreshActiveRepository()
     }
 
     func application(_ sender: NSApplication, openFiles filenames: [String]) {

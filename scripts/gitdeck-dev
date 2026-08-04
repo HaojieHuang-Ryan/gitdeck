@@ -21,6 +21,8 @@ readonly APP_EXECUTABLE="$APP_OUTPUT/Contents/MacOS/$DEVELOPMENT_EXECUTABLE_NAME
 readonly USER_APPLICATIONS_DIR="${HOME:?HOME is required}/Applications"
 readonly ROLLING_APP_OUTPUT="$USER_APPLICATIONS_DIR/GitDeck.app"
 readonly ROLLING_APP_EXECUTABLE="$ROLLING_APP_OUTPUT/Contents/MacOS/GitDeck"
+readonly TERMINATE_RUNNING_APP_ARGUMENT="--gitdeck-terminate-running-application"
+readonly RESTORE_REPOSITORY_SESSION_ARGUMENT="--gitdeck-restore-repository-session"
 readonly DEFAULT_JOBS=4
 
 # Locks live in the shared Git directory so parallel worktrees serialize only
@@ -37,7 +39,7 @@ Commands:
   install [--jobs N]                 Install or update ~/Applications/GitDeck.app.
   verify [--jobs N]                  Run checks required by the current diff.
   clean                              Clean only this worktree's generated outputs.
-  finish --push-main [--jobs N]      Publish, update the installed app, and clean the task.
+  finish --push-main [--jobs N]      Publish, update/restart the installed app, and clean the task.
   help                               Show this help.
 
 Builds use 4 parallel jobs by default. Configure a stable local signing identity with:
@@ -493,6 +495,70 @@ app_pids_for_executable() {
     done
 }
 
+restart_rolling_app() {
+    local fallback_repository_path="$1"
+    local running_pids="$2"
+    local process_identifier
+    local termination_attempt
+    local termination_requested
+    local shutdown_attempt
+    local launch_attempt
+    local still_running=0
+
+    [ -n "$running_pids" ] || return
+    [ -d "$fallback_repository_path" ] || \
+        die "cannot use a session fallback that is not a directory: $fallback_repository_path"
+    validate_rolling_app_target
+    require_commands open ps
+
+    for process_identifier in "${(@f)running_pids}"; do
+        [[ "$process_identifier" == <-> ]] && [ "$process_identifier" -gt 1 ] || \
+            die "invalid running GitDeck process identifier: $process_identifier"
+        termination_requested=0
+        for termination_attempt in {1..50}; do
+            if ! kill -0 "$process_identifier" 2>/dev/null; then
+                termination_requested=1
+                break
+            fi
+            if "$ROLLING_APP_EXECUTABLE" \
+                "$TERMINATE_RUNNING_APP_ARGUMENT" "$process_identifier"; then
+                termination_requested=1
+                break
+            fi
+            sleep 0.1
+        done
+        if [ "$termination_requested" -eq 0 ]; then
+            die "failed to ask running GitDeck process $process_identifier to quit."
+        fi
+    done
+
+    for shutdown_attempt in {1..100}; do
+        still_running=0
+        for process_identifier in "${(@f)running_pids}"; do
+            if kill -0 "$process_identifier" 2>/dev/null; then
+                still_running=1
+                break
+            fi
+        done
+        [ "$still_running" -eq 0 ] && break
+        sleep 0.1
+    done
+    [ "$still_running" -eq 0 ] || \
+        die "running GitDeck did not quit within 10 seconds."
+
+    open -a "$ROLLING_APP_OUTPUT" --args \
+        "$RESTORE_REPOSITORY_SESSION_ARGUMENT" "$fallback_repository_path" || \
+        die "failed to reopen the updated GitDeck app."
+    for launch_attempt in {1..100}; do
+        if [ -n "$(app_pids_for_executable "$ROLLING_APP_EXECUTABLE")" ]; then
+            echo "Restarted GitDeck and restored its repository session."
+            return
+        fi
+        sleep 0.1
+    done
+    die "the updated GitDeck app did not start within 10 seconds."
+}
+
 open_demo() {
     if [ "$#" -gt 0 ]; then
         open -a "$APP_OUTPUT" -- "$@"
@@ -737,8 +803,8 @@ ensure_no_git_operation() {
 }
 
 # Publishing is intentionally resumable: every failure before remote success
-# or rolling-app installation leaves the task branch/worktree intact. Only a
-# verified push and successful local update unlock cleanup.
+# or rolling-app installation/restart leaves the task branch/worktree intact.
+# Only a verified push and successful local update unlock cleanup.
 finish_task() {
     local jobs="$1"
     local -x GIT_TERMINAL_PROMPT=0
@@ -751,6 +817,7 @@ finish_task() {
     local remote_after=""
     local update_rolling_app=0
     local rolling_revision=""
+    local rolling_app_pids=""
 
     [[ "$branch" == agent/* ]] || die "finish must run from an agent/* task branch."
     [ -n "$main_worktree" ] || die "the main worktree could not be found."
@@ -819,6 +886,7 @@ finish_task() {
         rolling_revision="$(git -C "$PROJECT_ROOT" rev-parse HEAD)"
         ensure_release_app "$rolling_revision" "$jobs"
         install_rolling_app "$rolling_revision"
+        rolling_app_pids="$(app_pids_for_executable "$ROLLING_APP_EXECUTABLE")"
     fi
 
     git -C "$main_worktree" merge --ff-only origin/main
@@ -828,13 +896,21 @@ finish_task() {
     [ -z "$(git -C "$main_worktree" status --porcelain --untracked-files=all)" ] || \
         die "main worktree is not clean after generated output cleanup."
 
+    if [ -n "$rolling_app_pids" ]; then
+        restart_rolling_app "$main_worktree" "$rolling_app_pids"
+    fi
+
     cd "$main_worktree"
     git worktree remove "$task_root"
     git branch -d "$branch"
     release_lock demo
     release_lock publish
     if [ "$update_rolling_app" -eq 1 ]; then
-        echo "Published $pushed_head, installed GitDeck $rolling_revision, cleaned outputs, and removed $task_root"
+        if [ -n "$rolling_app_pids" ]; then
+            echo "Published $pushed_head, installed and restarted GitDeck $rolling_revision, cleaned outputs, and removed $task_root"
+        else
+            echo "Published $pushed_head, installed GitDeck $rolling_revision, cleaned outputs, and removed $task_root"
+        fi
     else
         echo "Published $pushed_head, cleaned task/main outputs, and removed worktree $task_root"
     fi
