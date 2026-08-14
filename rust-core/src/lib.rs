@@ -303,7 +303,7 @@ struct RebaseUpstreamState {
     behind: usize,
     head_oid: String,
     worktree_path: Option<PathBuf>,
-    is_clean: bool,
+    tracked_state_is_clean: bool,
 }
 
 struct RebaseUpstreamPlan {
@@ -1256,7 +1256,7 @@ impl RebaseUpstreamState {
             Some("disabled.noUpstream")
         } else if self.behind == 0 {
             Some("disabled.branchNotBehind")
-        } else if !self.is_clean {
+        } else if !self.tracked_state_is_clean {
             Some("disabled.cleanWorktreeRequired")
         } else {
             None
@@ -1525,7 +1525,7 @@ fn inspect_rebase_upstream(
     let upstream = reference_upstream(root, &full_name);
     let (ahead, behind) = reference_ahead_behind(root, &full_name, upstream.as_deref());
     let worktree_path = branch_rebase_worktree(root, &branch, requested_worktree)?;
-    let is_clean = worktree_path.as_deref().is_none_or(is_clean);
+    let tracked_state_is_clean = worktree_path.as_deref().is_none_or(is_clean_for_rebase);
     Ok(RebaseUpstreamState {
         branch,
         upstream,
@@ -1533,7 +1533,7 @@ fn inspect_rebase_upstream(
         behind,
         head_oid,
         worktree_path,
-        is_clean,
+        tracked_state_is_clean,
     })
 }
 
@@ -1549,7 +1549,7 @@ fn rebase_upstream_plan(
     if state.behind == 0 {
         return Err(CoreError::new("error.branchNotBehind").argument("branch", state.branch));
     }
-    if !state.is_clean {
+    if !state.tracked_state_is_clean {
         return Err(CoreError::new("error.cleanWorktreeRequired"));
     }
 
@@ -1977,7 +1977,7 @@ fn fetch_rebase_upstream_plan(root: &Path) -> Result<FetchRebaseUpstreamPlan, Co
     .ok_or_else(|| CoreError::new("error.currentBranchRequired"))?;
     let (full_branch_name, _) = normalized_local_branch_name(root, &branch)?;
     let state = inspect_rebase_upstream(root, &full_branch_name, Some(root))?;
-    if !state.is_clean {
+    if !state.tracked_state_is_clean {
         return Err(CoreError::new("error.cleanWorktreeRequired"));
     }
     let upstream = remote_upstream(root, &full_branch_name)?;
@@ -2900,6 +2900,19 @@ fn is_clean(root: &Path) -> bool {
             "status".to_string(),
             "--porcelain=v1".to_string(),
             "-z".to_string(),
+        ],
+    )
+    .is_some_and(|output| output.is_empty())
+}
+
+fn is_clean_for_rebase(root: &Path) -> bool {
+    try_git(
+        root,
+        &[
+            "status".to_string(),
+            "--porcelain=v1".to_string(),
+            "-z".to_string(),
+            "--untracked-files=no".to_string(),
         ],
     )
     .is_some_and(|output| output.is_empty())

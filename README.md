@@ -56,8 +56,8 @@
   - 创建 Worktree
   - 设置 upstream
   - 将任意落后的本地分支 Rebase 到 upstream；已在 Worktree 签出的分支要求对应工作区
-    干净，未签出的分支使用一次性临时 Worktree；执行前创建恢复引用，发生冲突或其他 Git
-    错误时自动中止并恢复原状态
+    没有已跟踪文件修改，未跟踪文件不会阻止 Rebase；未签出的分支使用一次性临时
+    Worktree；执行前创建恢复引用，发生冲突或其他 Git 错误时自动中止并恢复原状态
   - Push
   - Force push with lease
   - 从远程分支创建本地跟踪分支
