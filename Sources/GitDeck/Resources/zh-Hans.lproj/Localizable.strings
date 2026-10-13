@@ -352,3 +352,9 @@
 "settings.authors.remove.tooltip" = "删除所选名称。按住 Command 或 Shift 可选择多项。";
 "settings.identity.required" = "修改 Git 身份时，名称和邮箱都不能为空。未修改的空白仓库配置会继续继承全局配置。";
 "settings.saving" = "正在保存设置…";
+
+"menu.view" = "显示";
+"menu.increaseFontSize" = "放大字体";
+"menu.decreaseFontSize" = "缩小字体";
+"menu.increaseFontSize.tooltip" = "将全局正文字号增加 1pt，立即生效并保存。";
+"menu.decreaseFontSize.tooltip" = "将全局正文字号减少 1pt，立即生效并保存。";

@@ -158,6 +158,28 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         editMenuItem.submenu = editMenu
         mainMenu.addItem(editMenuItem)
 
+        let viewMenuItem = NSMenuItem()
+        let viewMenu = NSMenu(title: localizer.text("menu.view"))
+        for (key, equivalent, action) in [
+            ("menu.increaseFontSize", "+", #selector(MainWindowController.increaseFontSize(_:))),
+            ("menu.decreaseFontSize", "-", #selector(MainWindowController.decreaseFontSize(_:)))
+        ] {
+            let item = NSMenuItem(title: localizer.text(key), action: action, keyEquivalent: equivalent)
+            item.keyEquivalentModifierMask = .command
+            item.target = mainWindowController
+            item.toolTip = localizer.text(key + ".tooltip")
+            viewMenu.addItem(item)
+        }
+        let increaseWithoutShift = NSMenuItem(title: localizer.text("menu.increaseFontSize"),
+            action: #selector(MainWindowController.increaseFontSize(_:)), keyEquivalent: "=")
+        increaseWithoutShift.keyEquivalentModifierMask = .command
+        increaseWithoutShift.target = mainWindowController
+        increaseWithoutShift.isHidden = true
+        increaseWithoutShift.allowsKeyEquivalentWhenHidden = true
+        viewMenu.addItem(increaseWithoutShift)
+        viewMenuItem.submenu = viewMenu
+        mainMenu.addItem(viewMenuItem)
+
         NSApp.mainMenu = mainMenu
     }
 }

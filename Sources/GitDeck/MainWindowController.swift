@@ -315,6 +315,15 @@ final class MainWindowController: NSWindowController {
         return constraint
     }
 
+    @objc func increaseFontSize(_ sender: Any?) { adjustFontSize(by: 1) }
+    @objc func decreaseFontSize(_ sender: Any?) { adjustFontSize(by: -1) }
+
+    private func adjustFontSize(by delta: Int) {
+        guard NSApp.modalWindow == nil,
+              AppPreferences.shared.adjustFontSize(by: delta) else { return }
+        applyTypography()
+    }
+
     private func applyTypography() {
         for (constraint, base) in typographyHeights { constraint.constant = AppTypography.scaled(base) }
         for button in [openButton, pushButton, newBranchButton, newWorktreeButton, languageButton, settingsButton] {
@@ -4289,5 +4298,18 @@ extension MainWindowController: NSOutlineViewDataSource, NSOutlineViewDelegate {
     func outlineView(_ outlineView: NSOutlineView, shouldSelectItem item: Any) -> Bool {
         guard let kind = (item as? SidebarNode)?.kind else { return false }
         return kind != .group && kind != .folder
+    }
+}
+
+extension MainWindowController: NSMenuItemValidation {
+    func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
+        switch menuItem.action {
+        case #selector(increaseFontSize(_:)):
+            return NSApp.modalWindow == nil && AppPreferences.shared.bodyFontSize < AppPreferences.fontRange.upperBound
+        case #selector(decreaseFontSize(_:)):
+            return NSApp.modalWindow == nil && AppPreferences.shared.bodyFontSize > AppPreferences.fontRange.lowerBound
+        default:
+            return true
+        }
     }
 }

@@ -25,6 +25,15 @@ final class AppPreferences {
             .filter { !$0.isEmpty && seen.insert($0).inserted }
     }
 
+    @discardableResult
+    func adjustFontSize(by delta: Int) -> Bool {
+        let current = bodyFontSize
+        let updated = min(Self.fontRange.upperBound, max(Self.fontRange.lowerBound, current + delta))
+        guard current != updated else { return false }
+        defaults.set(updated, forKey: Self.fontSizeKey)
+        return true
+    }
+
     func save(fontSize: Int, authors: [String]) {
         defaults.set(min(Self.fontRange.upperBound, max(Self.fontRange.lowerBound, fontSize)), forKey: Self.fontSizeKey)
         defaults.set(Self.normalizedAuthors(authors), forKey: Self.authorsKey)

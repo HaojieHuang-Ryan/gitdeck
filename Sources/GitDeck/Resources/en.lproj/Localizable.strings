@@ -352,3 +352,9 @@
 "settings.authors.remove.tooltip" = "Remove selected names. Hold Command or Shift to select multiple entries.";
 "settings.identity.required" = "When editing a Git identity, both name and email are required. Unchanged blank repository settings continue to inherit global configuration.";
 "settings.saving" = "Saving settings…";
+
+"menu.view" = "View";
+"menu.increaseFontSize" = "Increase Text Size";
+"menu.decreaseFontSize" = "Decrease Text Size";
+"menu.increaseFontSize.tooltip" = "Increase the global body text size by 1pt, applying and saving it immediately.";
+"menu.decreaseFontSize.tooltip" = "Decrease the global body text size by 1pt, applying and saving it immediately.";

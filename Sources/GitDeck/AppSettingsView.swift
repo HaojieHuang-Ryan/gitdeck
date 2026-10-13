@@ -217,11 +217,28 @@ final class AppSettingsView: NSView, NSTableViewDataSource, NSTableViewDelegate,
     func tableViewSelectionDidChange(_ notification: Notification) { updateAuthorButtons() }
     func numberOfRows(in tableView: NSTableView) -> Int { names.count }
     func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
-        let cell = NSTextField(labelWithString: names[row])
-        cell.font = AppTypography.font()
-        cell.lineBreakMode = .byTruncatingMiddle
+        let identifier = NSUserInterfaceItemIdentifier("authorName")
+        let cell: NSTableCellView
+        if let reused = tableView.makeView(withIdentifier: identifier, owner: self) as? NSTableCellView {
+            cell = reused
+        } else {
+            cell = NSTableCellView()
+            cell.identifier = identifier
+            let label = NSTextField(labelWithString: "")
+            label.translatesAutoresizingMaskIntoConstraints = false
+            label.lineBreakMode = .byTruncatingMiddle
+            cell.textField = label
+            cell.addSubview(label)
+            NSLayoutConstraint.activate([
+                label.leadingAnchor.constraint(equalTo: cell.leadingAnchor, constant: 4),
+                label.trailingAnchor.constraint(equalTo: cell.trailingAnchor, constant: -4),
+                label.centerYAnchor.constraint(equalTo: cell.centerYAnchor)
+            ])
+        }
+        cell.textField?.stringValue = names[row]
+        cell.textField?.font = AppTypography.font()
         cell.toolTip = names[row]
-        cell.setAccessibilityLabel(names[row])
+        cell.textField?.setAccessibilityLabel(names[row])
         return cell
     }
 
