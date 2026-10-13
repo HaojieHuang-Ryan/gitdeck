@@ -2624,7 +2624,7 @@ final class MainWindowController: NSWindowController {
         let lhsIsFolder = lhs.kind == .folder
         let rhsIsFolder = rhs.kind == .folder
         if lhsIsFolder != rhsIsFolder {
-            return !lhsIsFolder
+            return lhsIsFolder
         }
         return lhs.title.localizedStandardCompare(rhs.title) == .orderedAscending
     }
