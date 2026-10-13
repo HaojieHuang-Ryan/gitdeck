@@ -123,6 +123,7 @@ struct CommitSummary {
     oid: String,
     short_oid: String,
     author: String,
+    is_highlighted_author: bool,
     author_date: String,
     committer_date: String,
     summary: String,
@@ -505,16 +506,14 @@ fn git_identity_scope_flag(scope: GitIdentityScope) -> &'static str {
 
 fn read_git_config_value(
     root: &Path,
-    scope: GitIdentityScope,
+    scope: Option<GitIdentityScope>,
     key: &str,
 ) -> Result<Option<String>, CoreError> {
-    let args = [
-        "config".to_string(),
-        git_identity_scope_flag(scope).to_string(),
-        "--get".to_string(),
-        "--".to_string(),
-        key.to_string(),
-    ];
+    let mut args = vec!["config".to_string()];
+    if let Some(scope) = scope {
+        args.push(git_identity_scope_flag(scope).to_string());
+    }
+    args.extend(["--get".to_string(), "--".to_string(), key.to_string()]);
     let output = git_command(root, &args).output()?;
     let text = output_text(&output);
     if output.status.success() {
@@ -537,8 +536,8 @@ fn read_git_config_value(
 fn git_identity(query: &GitIdentityQuery) -> Result<GitIdentity, CoreError> {
     let root = git_identity_root(query.scope, query.path.as_deref())?;
     Ok(GitIdentity {
-        name: read_git_config_value(&root, query.scope, "user.name")?,
-        email: read_git_config_value(&root, query.scope, "user.email")?,
+        name: read_git_config_value(&root, Some(query.scope), "user.name")?,
+        email: read_git_config_value(&root, Some(query.scope), "user.email")?,
     })
 }
 
@@ -812,6 +811,17 @@ fn reference_ahead_behind(root: &Path, reference: &str, upstream: Option<&str>) 
     (ahead, behind)
 }
 
+fn is_highlighted_author(author: &str, email: &str, identity: &GitIdentity) -> bool {
+    // Explicit display alias, not evidence that the commit originated on this machine.
+    if author == "HaojieHuang" {
+        return true;
+    }
+    if let Some(configured_email) = &identity.email {
+        return email.trim().eq_ignore_ascii_case(configured_email);
+    }
+    identity.name.as_deref() == Some(author)
+}
+
 fn load_commits(
     root: &Path,
     revision: &str,
@@ -819,7 +829,11 @@ fn load_commits(
     limit: u32,
     head_oid: &str,
 ) -> Result<Vec<CommitSummary>, CoreError> {
-    let format = "%H%x00%h%x00%an%x00%aI%x00%cI%x00%s%x00%D%x1e";
+    let identity = GitIdentity {
+        name: read_git_config_value(root, None, "user.name")?,
+        email: read_git_config_value(root, None, "user.email")?,
+    };
+    let format = "%H%x00%h%x00%an%x00%aI%x00%cI%x00%s%x00%D%x00%ae%x1e";
     let upstream_statuses =
         upstream.and_then(|upstream| load_upstream_statuses(root, revision, upstream, limit));
     let mut arguments = vec!["log".to_string(), revision.to_string()];
@@ -841,13 +855,14 @@ fn load_commits(
             continue;
         }
         let fields: Vec<&str> = record.split('\0').collect();
-        if fields.len() < 7 {
+        if fields.len() < 8 {
             continue;
         }
         commits.push(CommitSummary {
             oid: fields[0].to_string(),
             short_oid: fields[1].to_string(),
             author: fields[2].to_string(),
+            is_highlighted_author: is_highlighted_author(fields[2], fields[7], &identity),
             author_date: fields[3].to_string(),
             committer_date: fields[4].to_string(),
             summary: fields[5].to_string(),

@@ -2300,6 +2300,7 @@ final class MainWindowController: NSWindowController {
                             ? "status.globalGitIdentitySaved"
                             : "status.repositoryGitIdentitySaved"
                     )
+                    self.refreshRepository()
                 }
             } catch {
                 DispatchQueue.main.async {
@@ -3910,7 +3911,10 @@ extension MainWindowController: NSTableViewDataSource, NSTableViewDelegate {
             cell.textField?.font = .systemFont(ofSize: 12, weight: commit.isHead ? .semibold : .regular)
         case "author":
             value = commit.author
-            cell.textField?.font = .systemFont(ofSize: 11.5)
+            cell.textField?.font = .systemFont(
+                ofSize: 11.5,
+                weight: commit.isHighlightedAuthor ? .bold : .regular
+            )
         case "date":
             value = formattedCommitListDate(commit.committerDate)
             cell.textField?.font = .systemFont(ofSize: 11.5)
