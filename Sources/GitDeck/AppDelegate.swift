@@ -108,6 +108,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         let appMenuItem = NSMenuItem()
         let appMenu = NSMenu()
+        let settings = NSMenuItem(title: localizer.text("settings.title"),
+            action: #selector(MainWindowController.showSettings(_:)), keyEquivalent: ",")
+        settings.target = mainWindowController
+        appMenu.addItem(settings)
+        appMenu.addItem(.separator())
         appMenu.addItem(
             withTitle: localizer.text("menu.quit"),
             action: #selector(NSApplication.terminate(_:)),

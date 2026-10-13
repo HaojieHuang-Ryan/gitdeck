@@ -30,9 +30,8 @@ private enum MainSplitLayout {
 }
 
 private enum RepositoryRadarLayout {
-    static let barHeight: CGFloat = 72
-    static let cardHeight: CGFloat = 60
-    static let cardWidth: CGFloat = 350
+    static var cardHeight: CGFloat { AppTypography.scaled(60) }
+    static var cardWidth: CGFloat { AppTypography.scaled(350) }
     static let relativeTimeRefreshInterval: TimeInterval = 60
 }
 
@@ -52,8 +51,8 @@ private enum SearchResultsLayout {
     static let maximumItemsPerCategory = 12
     static let panelWidth: CGFloat = 520
     static let maximumPanelHeight: CGFloat = 420
-    static let headerRowHeight: CGFloat = 32
-    static let itemRowHeight: CGFloat = 42
+    static var headerRowHeight: CGFloat { AppTypography.scaled(32) }
+    static var itemRowHeight: CGFloat { AppTypography.scaled(42) }
 }
 
 private enum SearchResultCategory: CaseIterable, Hashable {
@@ -207,6 +206,7 @@ final class MainWindowController: NSWindowController {
     private var searchIndex: [SearchResultCategory: [SearchIndexEntry]] = [:]
     private var searchResultRows: [SearchResultRow] = []
     private var isBusy = false
+    private var typographyHeights: [(NSLayoutConstraint, CGFloat)] = []
     private var renderedSessionID: UUID?
     private var sidebarViewStates: [UUID: SidebarViewState] = [:]
     private var pendingSidebarScrollAnchor: SidebarScrollAnchor?
@@ -243,7 +243,7 @@ final class MainWindowController: NSWindowController {
     private let newBranchButton = NSButton()
     private let newWorktreeButton = NSButton()
     private let languageButton = NSButton()
-    private let gitIdentityButton = NSButton()
+    private let settingsButton = NSButton()
     private let searchField = NSSearchField()
     private let searchResultsPanel = NSBox()
     private let searchResultsTable = NSTableView()
@@ -295,6 +295,7 @@ final class MainWindowController: NSWindowController {
         super.init(window: window)
         buildInterface()
         applyLocalization()
+        applyTypography()
         startRepositoryRadarDisplayTimer()
     }
 
@@ -306,6 +307,37 @@ final class MainWindowController: NSWindowController {
     @available(*, unavailable)
     required init?(coder: NSCoder) {
         fatalError("init(coder:) is unavailable")
+    }
+
+    private func typographyHeight(_ view: NSView, base: CGFloat) -> NSLayoutConstraint {
+        let constraint = view.heightAnchor.constraint(equalToConstant: AppTypography.scaled(base))
+        typographyHeights.append((constraint, base))
+        return constraint
+    }
+
+    private func applyTypography() {
+        for (constraint, base) in typographyHeights { constraint.constant = AppTypography.scaled(base) }
+        for button in [openButton, pushButton, newBranchButton, newWorktreeButton, languageButton, settingsButton] {
+            button.font = AppTypography.font()
+        }
+        fetchControl.font = AppTypography.font()
+        searchField.font = AppTypography.font()
+        inspectorTitle.font = AppTypography.font(.title, weight: .semibold)
+        inspectorSubtitle.font = AppTypography.font(.secondary, monospaced: true)
+        inspectorHelp.font = AppTypography.font(.secondary)
+        statusLabel.font = AppTypography.font(.secondary)
+        sidebarOutline.rowHeight = AppTypography.scaled(30)
+        commitTable.rowHeight = AppTypography.scaled(28)
+        for column in commitTable.tableColumns { column.headerCell.font = AppTypography.font() }
+        rebuildRepositoryTabs()
+        rebuildSidebar()
+        commitTable.reloadData()
+        updateSearchResults(for: searchField.stringValue)
+        if let metadata = displayedCommitMetadata {
+            renderInspectorMetadata(metadata)
+        } else if selectedOid == nil {
+            showInspectorEmptyState()
+        }
     }
 
     private func buildInterface() {
@@ -339,14 +371,12 @@ final class MainWindowController: NSWindowController {
             repositoryTabBar.topAnchor.constraint(equalTo: content.topAnchor),
             repositoryTabBar.leadingAnchor.constraint(equalTo: content.leadingAnchor),
             repositoryTabBar.trailingAnchor.constraint(equalTo: content.trailingAnchor),
-            repositoryTabBar.heightAnchor.constraint(
-                equalToConstant: RepositoryRadarLayout.barHeight
-            ),
+            typographyHeight(repositoryTabBar, base: 72),
 
             topBar.topAnchor.constraint(equalTo: repositoryTabBar.bottomAnchor),
             topBar.leadingAnchor.constraint(equalTo: content.leadingAnchor),
             topBar.trailingAnchor.constraint(equalTo: content.trailingAnchor),
-            topBar.heightAnchor.constraint(equalToConstant: 56),
+            typographyHeight(topBar, base: 56),
 
             splitView.topAnchor.constraint(equalTo: topBar.bottomAnchor),
             splitView.leadingAnchor.constraint(equalTo: content.leadingAnchor),
@@ -356,7 +386,7 @@ final class MainWindowController: NSWindowController {
             bottomBar.leadingAnchor.constraint(equalTo: content.leadingAnchor),
             bottomBar.trailingAnchor.constraint(equalTo: content.trailingAnchor),
             bottomBar.bottomAnchor.constraint(equalTo: content.bottomAnchor),
-            bottomBar.heightAnchor.constraint(equalToConstant: 30),
+            typographyHeight(bottomBar, base: 30),
 
             searchResultsPanel.topAnchor.constraint(equalTo: topBar.bottomAnchor, constant: 2),
             searchResultsPanel.trailingAnchor.constraint(equalTo: searchField.trailingAnchor),
@@ -471,7 +501,7 @@ final class MainWindowController: NSWindowController {
         fetchControl.segmentStyle = .rounded
         fetchControl.segmentDistribution = .fit
         fetchControl.controlSize = .large
-        fetchControl.font = .systemFont(ofSize: 13)
+        fetchControl.font = AppTypography.font()
         fetchControl.target = self
         fetchControl.action = #selector(fetchControlActivated(_:))
         fetchControl.setWidth(24, forSegment: 1)
@@ -486,7 +516,7 @@ final class MainWindowController: NSWindowController {
         searchField.delegate = self
         searchField.sendsSearchStringImmediately = true
         searchField.controlSize = .large
-        searchField.font = .systemFont(ofSize: 14)
+        searchField.font = AppTypography.font()
         searchField.setContentHuggingPriority(.defaultLow, for: .horizontal)
         searchField.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
@@ -513,7 +543,7 @@ final class MainWindowController: NSWindowController {
             stack.bottomAnchor.constraint(equalTo: visual.bottomAnchor)
         ])
         searchField.widthAnchor.constraint(greaterThanOrEqualToConstant: 180).isActive = true
-        searchField.heightAnchor.constraint(equalToConstant: 32).isActive = true
+        typographyHeight(searchField, base: 32).isActive = true
         [
             openButton,
             pushButton,
@@ -572,7 +602,7 @@ final class MainWindowController: NSWindowController {
         button.action = action
         button.bezelStyle = .rounded
         button.controlSize = .large
-        button.font = .systemFont(ofSize: 13)
+        button.font = AppTypography.font()
         button.imagePosition = .imageLeading
         button.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)
         button.lineBreakMode = .byTruncatingTail
@@ -611,7 +641,7 @@ final class MainWindowController: NSWindowController {
             selectButton.translatesAutoresizingMaskIntoConstraints = false
 
             let titleLabel = NSTextField(labelWithString: session.info.name)
-            titleLabel.font = .systemFont(ofSize: 12.5, weight: .semibold)
+            titleLabel.font = AppTypography.font(.body, weight: .semibold)
             titleLabel.maximumNumberOfLines = 1
             titleLabel.lineBreakMode = .byTruncatingMiddle
             titleLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
@@ -619,7 +649,7 @@ final class MainWindowController: NSWindowController {
             let branchLabel = NSTextField(
                 labelWithString: session.snapshot.currentBranch ?? "HEAD"
             )
-            branchLabel.font = .systemFont(ofSize: 10.5)
+            branchLabel.font = AppTypography.font(.secondary)
             branchLabel.textColor = .secondaryLabelColor
             branchLabel.maximumNumberOfLines = 1
             branchLabel.lineBreakMode = .byTruncatingMiddle
@@ -737,7 +767,7 @@ final class MainWindowController: NSWindowController {
                 NSAttributedString(
                     string: value,
                     attributes: [
-                        .font: NSFont.systemFont(ofSize: 10.5, weight: weight),
+                        .font: AppTypography.font(.secondary, weight: weight),
                         .foregroundColor: color
                     ]
                 )
@@ -925,7 +955,7 @@ final class MainWindowController: NSWindowController {
         sidebarOutline.addTableColumn(column)
         sidebarOutline.outlineTableColumn = column
         sidebarOutline.headerView = nil
-        sidebarOutline.rowHeight = 30
+        sidebarOutline.rowHeight = AppTypography.scaled(30)
         sidebarOutline.indentationPerLevel = 12
         sidebarOutline.dataSource = self
         sidebarOutline.delegate = self
@@ -966,7 +996,7 @@ final class MainWindowController: NSWindowController {
         }
         commitTable.dataSource = self
         commitTable.delegate = self
-        commitTable.rowHeight = 28
+        commitTable.rowHeight = AppTypography.scaled(28)
         commitTable.usesAlternatingRowBackgroundColors = false
         commitTable.backgroundColor = .textBackgroundColor
         commitTable.allowsMultipleSelection = true
@@ -992,16 +1022,16 @@ final class MainWindowController: NSWindowController {
         let container = NSView()
         inspectorPane = container
 
-        inspectorTitle.font = .systemFont(ofSize: 16, weight: .semibold)
+        inspectorTitle.font = AppTypography.font(.title, weight: .semibold)
         inspectorTitle.maximumNumberOfLines = 2
         inspectorTitle.lineBreakMode = .byTruncatingTail
         inspectorTitle.isSelectable = true
-        inspectorSubtitle.font = .monospacedSystemFont(ofSize: 10.5, weight: .regular)
+        inspectorSubtitle.font = AppTypography.font(.secondary, weight: .regular, monospaced: true)
         inspectorSubtitle.textColor = .secondaryLabelColor
         inspectorSubtitle.lineBreakMode = .byTruncatingMiddle
         inspectorSubtitle.isSelectable = true
         inspectorSubtitle.isHidden = true
-        inspectorHelp.font = .systemFont(ofSize: 11)
+        inspectorHelp.font = AppTypography.font(.secondary)
         inspectorHelp.textColor = .secondaryLabelColor
         inspectorHelp.maximumNumberOfLines = 3
 
@@ -1013,7 +1043,7 @@ final class MainWindowController: NSWindowController {
         headerStack.spacing = 4
         headerStack.setContentHuggingPriority(.required, for: .vertical)
         headerStack.setContentCompressionResistancePriority(.required, for: .vertical)
-        headerStack.heightAnchor.constraint(equalToConstant: 72).isActive = true
+        typographyHeight(headerStack, base: 84).isActive = true
         [inspectorTitle, inspectorSubtitle, inspectorHelp].forEach {
             $0.widthAnchor.constraint(equalTo: headerStack.widthAnchor).isActive = true
         }
@@ -1135,8 +1165,8 @@ final class MainWindowController: NSWindowController {
     ) -> NSTextField {
         let field = NSTextField(wrappingLabelWithString: text)
         field.font = monospaced
-            ? .monospacedSystemFont(ofSize: 11, weight: .regular)
-            : .systemFont(ofSize: 12)
+            ? AppTypography.font(.body, weight: .regular, monospaced: true)
+            : AppTypography.font()
         field.textColor = color
         field.isSelectable = true
         return field
@@ -1193,7 +1223,7 @@ final class MainWindowController: NSWindowController {
 
     private func makeInspectorSection(titleKey: String, views: [NSView]) -> NSView {
         let title = NSTextField(labelWithString: localizer.text(titleKey))
-        title.font = .systemFont(ofSize: 12, weight: .semibold)
+        title.font = AppTypography.font(.body, weight: .semibold)
         title.textColor = .secondaryLabelColor
         let content = NSStackView(views: views)
         content.orientation = .vertical
@@ -1232,7 +1262,7 @@ final class MainWindowController: NSWindowController {
         compact: Bool
     ) -> NSView {
         let label = NSTextField(labelWithString: localizer.text(labelKey))
-        label.font = .systemFont(ofSize: 11, weight: .medium)
+        label.font = AppTypography.font(.secondary, weight: .medium)
         label.textColor = .secondaryLabelColor
         label.toolTip = toolTip
         let valueField = makeInspectorText(value)
@@ -1256,7 +1286,7 @@ final class MainWindowController: NSWindowController {
             row.orientation = .horizontal
             row.alignment = .firstBaseline
             row.spacing = 10
-            label.widthAnchor.constraint(equalToConstant: 96).isActive = true
+            label.widthAnchor.constraint(equalToConstant: AppTypography.scaled(96)).isActive = true
         }
         return row
     }
@@ -1345,13 +1375,13 @@ final class MainWindowController: NSWindowController {
                 arguments: ["count": String(detail.files.count)]
             )
         )
-        files.font = .systemFont(ofSize: 11.5, weight: .medium)
+        files.font = AppTypography.font(.body, weight: .medium)
         files.textColor = .secondaryLabelColor
         let additions = NSTextField(labelWithString: "+\(detail.additions)")
-        additions.font = .monospacedSystemFont(ofSize: 11.5, weight: .semibold)
+        additions.font = AppTypography.font(.body, weight: .semibold, monospaced: true)
         additions.textColor = .systemGreen
         let deletions = NSTextField(labelWithString: "−\(detail.deletions)")
-        deletions.font = .monospacedSystemFont(ofSize: 11.5, weight: .semibold)
+        deletions.font = AppTypography.font(.body, weight: .semibold, monospaced: true)
         deletions.textColor = .systemRed
         let stack = NSStackView(views: [files, additions, deletions])
         stack.orientation = .horizontal
@@ -1373,7 +1403,7 @@ final class MainWindowController: NSWindowController {
     private func makeFileRow(file: CommitFileChange) -> NSView {
         let presentation = fileStatusPresentation(file.status)
         let status = NSTextField(labelWithString: presentation.0)
-        status.font = .monospacedSystemFont(ofSize: 11, weight: .bold)
+        status.font = AppTypography.font(.body, weight: .bold, monospaced: true)
         status.textColor = presentation.2
         status.alignment = .center
         status.setAccessibilityLabel(localizer.text(presentation.1))
@@ -1381,13 +1411,13 @@ final class MainWindowController: NSWindowController {
 
         let displayPath = file.previousPath.map { "\($0) → \(file.path)" } ?? file.path
         let path = NSTextField(labelWithString: displayPath)
-        path.font = .monospacedSystemFont(ofSize: 11, weight: .regular)
+        path.font = AppTypography.font(.body, weight: .regular, monospaced: true)
         path.lineBreakMode = .byTruncatingMiddle
         path.toolTip = displayPath
         path.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
         let stats = NSTextField(labelWithString: "")
-        stats.font = .monospacedSystemFont(ofSize: 10.5, weight: .medium)
+        stats.font = AppTypography.font(.secondary, weight: .medium, monospaced: true)
         if let added = file.additions, let deleted = file.deletions {
             let value = NSMutableAttributedString(
                 string: "+\(added)",
@@ -1410,7 +1440,7 @@ final class MainWindowController: NSWindowController {
         row.orientation = .horizontal
         row.alignment = .centerY
         row.spacing = 7
-        row.heightAnchor.constraint(greaterThanOrEqualToConstant: 26).isActive = true
+        row.heightAnchor.constraint(greaterThanOrEqualToConstant: AppTypography.scaled(26)).isActive = true
         return row
     }
 
@@ -1443,6 +1473,7 @@ final class MainWindowController: NSWindowController {
                 target: self,
                 action: #selector(retryCommitChanges(_:))
             )
+            retry.font = AppTypography.font()
             retry.toolTip = localizer.text("inspector.retryChanges.tooltip")
             views = [makeInspectorText(errorText(error)), retry]
         } else {
@@ -1486,29 +1517,29 @@ final class MainWindowController: NSWindowController {
         visual.blendingMode = .withinWindow
         visual.state = .active
 
-        gitIdentityButton.target = self
-        gitIdentityButton.action = #selector(showGitIdentityMenu(_:))
-        gitIdentityButton.bezelStyle = .inline
-        gitIdentityButton.controlSize = .small
-        gitIdentityButton.imagePosition = .imageOnly
-        gitIdentityButton.imageScaling = .scaleProportionallyDown
-        gitIdentityButton.image = NSImage(
-            systemSymbolName: "person.crop.circle",
+        settingsButton.target = self
+        settingsButton.action = #selector(showSettings(_:))
+        settingsButton.bezelStyle = .inline
+        settingsButton.controlSize = .small
+        settingsButton.imagePosition = .imageOnly
+        settingsButton.imageScaling = .scaleProportionallyDown
+        settingsButton.image = NSImage(
+            systemSymbolName: "gearshape",
             accessibilityDescription: nil
         )
-        gitIdentityButton.setContentHuggingPriority(.required, for: .horizontal)
-        gitIdentityButton.widthAnchor.constraint(equalToConstant: 24).isActive = true
-        gitIdentityButton.heightAnchor.constraint(equalToConstant: 22).isActive = true
+        settingsButton.setContentHuggingPriority(.required, for: .horizontal)
+        settingsButton.widthAnchor.constraint(equalToConstant: 24).isActive = true
+        typographyHeight(settingsButton, base: 22).isActive = true
 
         progressIndicator.style = .spinning
         progressIndicator.controlSize = .small
         progressIndicator.isDisplayedWhenStopped = false
 
-        statusLabel.font = .systemFont(ofSize: 11)
+        statusLabel.font = AppTypography.font(.secondary)
         statusLabel.textColor = .secondaryLabelColor
         statusLabel.lineBreakMode = .byTruncatingMiddle
 
-        let stack = NSStackView(views: [gitIdentityButton, progressIndicator, statusLabel])
+        let stack = NSStackView(views: [settingsButton, progressIndicator, statusLabel])
         stack.orientation = .horizontal
         stack.alignment = .centerY
         stack.spacing = 7
@@ -1532,8 +1563,8 @@ final class MainWindowController: NSWindowController {
         setButton(newBranchButton, titleKey: "toolbar.newBranch", tooltipKey: "toolbar.newBranch.tooltip")
         setButton(newWorktreeButton, titleKey: "toolbar.newWorktree", tooltipKey: "toolbar.newWorktree.tooltip")
         setButton(languageButton, titleKey: "toolbar.language", tooltipKey: "toolbar.language.tooltip")
-        gitIdentityButton.toolTip = localizer.text("gitIdentity.button.tooltip")
-        gitIdentityButton.setAccessibilityLabel(localizer.text("gitIdentity.button.accessibility"))
+        settingsButton.toolTip = localizer.text("settings.button.tooltip")
+        settingsButton.setAccessibilityLabel(localizer.text("settings.button.accessibility"))
         addRepositoryTabButton.toolTip = localizer.text("tabs.add.tooltip")
         addRepositoryTabButton.setAccessibilityLabel(localizer.text("tabs.add.tooltip"))
         searchField.placeholderString = localizer.text("toolbar.search.placeholder")
@@ -1928,7 +1959,7 @@ final class MainWindowController: NSWindowController {
         newBranchButton.isEnabled = hasRepository && !isBusy
         newWorktreeButton.isEnabled = hasRepository && !isBusy
         languageButton.isEnabled = !isBusy
-        gitIdentityButton.isEnabled = !isBusy
+        settingsButton.isEnabled = !isBusy
         searchField.isEnabled = hasRepository && !isBusy
         sidebarOutline.isEnabled = hasRepository && !isBusy
         commitTable.isEnabled = hasRepository && !isBusy
@@ -1983,58 +2014,102 @@ final class MainWindowController: NSWindowController {
         onLanguageChanged?()
     }
 
-    @objc func showScheduledFetchSettings(_ sender: Any?) {
-        guard !isBusy, let session = activeSession else { return }
-        let configuration = scheduledFetchConfiguration(for: session.info.root)
+    @objc func showSettings(_ sender: Any?) {
+        guard !isBusy else { return }
+        let sessionID = activeSessionID
+        let root = repositoryInfo?.root
+        setBusy(true, statusKey: "status.loadingGitIdentity")
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            guard let self else { return }
+            do {
+                let global = try self.core.gitIdentity(scope: .global, path: nil)
+                let repository = try root.map { try self.core.gitIdentity(scope: .repository, path: $0) }
+                DispatchQueue.main.async {
+                    self.setBusy(false)
+                    self.restoreStatus()
+                    let session = self.repositorySessions.first { $0.id == sessionID }
+                    let fetchView = session.map { session in
+                        let configuration = self.scheduledFetchConfiguration(for: session.info.root)
+                        return ScheduledFetchSettingsView(
+                            localizer: self.localizer,
+                            enabled: configuration.isEnabled,
+                            intervalMinutes: configuration.intervalMinutes,
+                            nextFetchDate: self.nextScheduledFetchDates[session.id]
+                        )
+                    }
+                    let view = AppSettingsView(localizer: self.localizer, global: global,
+                        repository: repository, repositoryTitle: session?.info.name, fetchView: fetchView)
+                    self.presentSettings(view, sessionID: sessionID)
+                }
+            } catch {
+                DispatchQueue.main.async {
+                    self.setBusy(false)
+                    self.restoreStatus()
+                    self.present(error: error)
+                }
+            }
+        }
+    }
+
+    private func presentSettings(_ view: AppSettingsView, sessionID: UUID?) {
         let alert = NSAlert()
-        alert.messageText = localizer.text(
-            "settings.scheduledFetch.title",
-            arguments: ["repository": session.info.name]
-        )
-        alert.informativeText = localizer.text(
-            "settings.scheduledFetch.description",
-            arguments: ["repository": session.info.name]
-        )
+        alert.messageText = localizer.text("settings.title")
         alert.addButton(withTitle: localizer.text("dialog.save"))
         alert.addButton(withTitle: localizer.text("dialog.cancel"))
-        let settingsView = ScheduledFetchSettingsView(
-            localizer: localizer,
-            enabled: configuration.isEnabled,
-            intervalMinutes: configuration.intervalMinutes,
-            nextFetchDate: nextScheduledFetchDates[session.id]
-        )
-        alert.accessoryView = settingsView
-        guard alert.runModal() == .alertFirstButtonReturn else { return }
-        guard !settingsView.isEnabled || settingsView.intervalMinutes != nil else {
-            let validationAlert = NSAlert()
-            validationAlert.alertStyle = .warning
-            validationAlert.messageText = localizer.text(
-                "settings.scheduledFetch.invalidInterval"
-            )
-            validationAlert.addButton(withTitle: localizer.text("dialog.close"))
-            validationAlert.runModal()
+        alert.accessoryView = view
+        while alert.runModal() == .alertFirstButtonReturn {
+            if let key = view.validationKey {
+                let warning = NSAlert()
+                warning.messageText = localizer.text(key)
+                warning.addButton(withTitle: localizer.text("dialog.close"))
+                warning.runModal()
+                continue
+            }
+            saveSettings(view, sessionID: sessionID)
             return
         }
+    }
 
-        let updatedConfiguration = ScheduledFetchConfiguration(
-            isEnabled: settingsView.isEnabled,
-            intervalMinutes: settingsView.intervalMinutes ?? configuration.intervalMinutes
-        )
-        saveScheduledFetchConfiguration(updatedConfiguration, for: session.info.root)
-        resetScheduledFetchTimer(for: session)
-        if let nextScheduledFetchDate = nextScheduledFetchDates[session.id] {
-            statusLabel.stringValue = localizer.text(
-                "status.scheduledFetchEnabled",
-                arguments: [
-                    "repository": session.info.name,
-                    "date": formattedScheduledFetchDate(nextScheduledFetchDate)
-                ]
-            )
-        } else {
-            statusLabel.stringValue = localizer.text(
-                "status.scheduledFetchDisabled",
-                arguments: ["repository": session.info.name]
-            )
+    private func saveSettings(_ view: AppSettingsView, sessionID: UUID?) {
+        let session = repositorySessions.first { $0.id == sessionID }
+        let global = view.globalIdentity
+        let repository = view.repositoryIdentity
+        let globalChanged = view.globalIdentityChanged
+        let repositoryChanged = view.repositoryIdentityChanged
+        setBusy(true, statusKey: "settings.saving")
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            guard let self else { return }
+            do {
+                if globalChanged {
+                    _ = try self.core.setGitIdentity(scope: .global, path: nil, name: global.name, email: global.email)
+                }
+                if repositoryChanged, let session {
+                    _ = try self.core.setGitIdentity(scope: .repository, path: session.info.root, name: repository.name, email: repository.email)
+                }
+                DispatchQueue.main.async {
+                    AppPreferences.shared.save(fontSize: view.fontSize, authors: view.authorNames)
+                    if let session, let fetch = view.fetchView {
+                        let previous = self.scheduledFetchConfiguration(for: session.info.root)
+                        let configuration = ScheduledFetchConfiguration(isEnabled: fetch.isEnabled,
+                            intervalMinutes: fetch.intervalMinutes ?? previous.intervalMinutes)
+                        if configuration.isEnabled != previous.isEnabled || configuration.intervalMinutes != previous.intervalMinutes {
+                            self.saveScheduledFetchConfiguration(configuration, for: session.info.root)
+                            self.resetScheduledFetchTimer(for: session)
+                        }
+                    }
+                    self.setBusy(false)
+                    self.applyTypography()
+                    self.restoreStatus()
+                    if globalChanged || repositoryChanged { self.refreshRepository() }
+                }
+            } catch {
+                DispatchQueue.main.async {
+                    self.setBusy(false)
+                    self.restoreStatus()
+                    self.present(error: error)
+                    self.presentSettings(view, sessionID: sessionID)
+                }
+            }
         }
     }
 
@@ -2179,134 +2254,6 @@ final class MainWindowController: NSWindowController {
                         "status.scheduledFetchComplete",
                         arguments: ["repository": target.repositoryName]
                     )
-                }
-            }
-        }
-    }
-
-    private func formattedScheduledFetchDate(_ date: Date) -> String {
-        let formatter = DateFormatter()
-        formatter.locale = Locale(identifier: localizer.languageCode)
-        formatter.timeZone = .autoupdatingCurrent
-        formatter.dateStyle = .medium
-        formatter.timeStyle = .medium
-        return formatter.string(from: date)
-    }
-
-    @objc private func showGitIdentityMenu(_ sender: NSButton) {
-        let menu = NSMenu()
-        let globalItem = NSMenuItem(
-            title: localizer.text("gitIdentity.menu.global"),
-            action: #selector(editGlobalGitIdentity(_:)),
-            keyEquivalent: ""
-        )
-        globalItem.target = self
-        menu.addItem(globalItem)
-
-        let repositoryItem = NSMenuItem(
-            title: localizer.text("gitIdentity.menu.repository"),
-            action: #selector(editRepositoryGitIdentity(_:)),
-            keyEquivalent: ""
-        )
-        repositoryItem.target = self
-        repositoryItem.isEnabled = repositoryInfo != nil
-        menu.addItem(repositoryItem)
-
-        if let repositoryName = repositoryInfo?.name {
-            menu.addItem(.separator())
-            let settingsItem = NSMenuItem(
-                title: localizer.text(
-                    "menu.scheduledFetchSettings",
-                    arguments: ["repository": repositoryName]
-                ),
-                action: #selector(showScheduledFetchSettings(_:)),
-                keyEquivalent: ""
-            )
-            settingsItem.target = self
-            menu.addItem(settingsItem)
-        }
-
-        menu.popUp(
-            positioning: nil,
-            at: NSPoint(x: 0, y: sender.bounds.maxY + 4),
-            in: sender
-        )
-    }
-
-    @objc private func editGlobalGitIdentity(_ sender: Any?) {
-        editGitIdentity(scope: .global)
-    }
-
-    @objc private func editRepositoryGitIdentity(_ sender: Any?) {
-        editGitIdentity(scope: .repository)
-    }
-
-    private func editGitIdentity(scope: GitIdentityScope) {
-        let path = scope == .repository ? repositoryInfo?.root : nil
-        guard scope == .global || path != nil else { return }
-
-        setBusy(true, statusKey: "status.loadingGitIdentity")
-        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            guard let self else { return }
-            do {
-                let identity = try self.core.gitIdentity(scope: scope, path: path)
-                DispatchQueue.main.async {
-                    self.setBusy(false)
-                    self.restoreStatus()
-                    let titleKey = scope == .global
-                        ? "dialog.gitIdentity.global.title"
-                        : "dialog.gitIdentity.repository.title"
-                    guard let (name, email) = Prompt.pair(
-                        localizer: self.localizer,
-                        titleKey: titleKey,
-                        firstLabelKey: "dialog.gitIdentity.name",
-                        firstDefault: identity.name ?? "",
-                        secondLabelKey: "dialog.gitIdentity.email",
-                        secondDefault: identity.email ?? "",
-                        confirmKey: "dialog.save"
-                    ) else { return }
-                    self.saveGitIdentity(scope: scope, path: path, name: name, email: email)
-                }
-            } catch {
-                DispatchQueue.main.async {
-                    self.setBusy(false)
-                    self.restoreStatus()
-                    self.present(error: error)
-                }
-            }
-        }
-    }
-
-    private func saveGitIdentity(
-        scope: GitIdentityScope,
-        path: String?,
-        name: String,
-        email: String
-    ) {
-        setBusy(true, statusKey: "status.savingGitIdentity")
-        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            guard let self else { return }
-            do {
-                _ = try self.core.setGitIdentity(
-                    scope: scope,
-                    path: path,
-                    name: name,
-                    email: email
-                )
-                DispatchQueue.main.async {
-                    self.setBusy(false)
-                    self.statusLabel.stringValue = self.localizer.text(
-                        scope == .global
-                            ? "status.globalGitIdentitySaved"
-                            : "status.repositoryGitIdentitySaved"
-                    )
-                    self.refreshRepository()
-                }
-            } catch {
-                DispatchQueue.main.async {
-                    self.setBusy(false)
-                    self.restoreStatus()
-                    self.present(error: error)
                 }
             }
         }
@@ -3908,22 +3855,22 @@ extension MainWindowController: NSTableViewDataSource, NSTableViewDelegate {
         switch identifier.rawValue {
         case "summary":
             value = commit.isHead ? "● \(commit.summary)" : commit.summary
-            cell.textField?.font = .systemFont(ofSize: 12, weight: commit.isHead ? .semibold : .regular)
+            cell.textField?.font = AppTypography.font(.body, weight: commit.isHead ? .semibold : .regular)
         case "author":
             value = commit.author
-            cell.textField?.font = .systemFont(
-                ofSize: 11.5,
-                weight: commit.isHighlightedAuthor ? .bold : .regular
+            cell.textField?.font = AppTypography.font(
+                .body,
+                weight: (commit.isCurrentUserAuthor || AppPreferences.shared.highlightedAuthors.contains(commit.author)) ? .bold : .regular
             )
         case "date":
             value = formattedCommitListDate(commit.committerDate)
-            cell.textField?.font = .systemFont(ofSize: 11.5)
+            cell.textField?.font = AppTypography.font()
         case "hash":
             value = commit.shortOid
-            cell.textField?.font = .monospacedSystemFont(ofSize: 11, weight: .regular)
+            cell.textField?.font = AppTypography.font(.body, weight: .regular, monospaced: true)
         case "refs":
             value = commit.decorations
-            cell.textField?.font = .systemFont(ofSize: 11)
+            cell.textField?.font = AppTypography.font()
         default:
             value = ""
         }
@@ -3990,7 +3937,7 @@ extension MainWindowController: NSTableViewDataSource, NSTableViewDelegate {
         switch searchResultRows[row] {
         case let .header(title):
             cell.titleLabel.stringValue = title
-            cell.titleLabel.font = .systemFont(ofSize: 12.5, weight: .bold)
+            cell.titleLabel.font = AppTypography.font(.body, weight: .bold)
             cell.titleLabel.textColor = .labelColor
             cell.detailLabel.isHidden = true
             cell.separator.isHidden = row == 0
@@ -3999,10 +3946,10 @@ extension MainWindowController: NSTableViewDataSource, NSTableViewDelegate {
             cell.setAccessibilityHelp(nil)
         case let .item(entry):
             cell.titleLabel.stringValue = entry.title
-            cell.titleLabel.font = .systemFont(ofSize: 12, weight: .medium)
+            cell.titleLabel.font = AppTypography.font(.body, weight: .medium)
             cell.titleLabel.textColor = .labelColor
             cell.detailLabel.stringValue = entry.detail
-            cell.detailLabel.font = .systemFont(ofSize: 10.5)
+            cell.detailLabel.font = AppTypography.font(.secondary)
             cell.detailLabel.isHidden = false
             cell.separator.isHidden = true
             cell.toolTip = [entry.title, entry.detail]
@@ -4012,7 +3959,7 @@ extension MainWindowController: NSTableViewDataSource, NSTableViewDelegate {
             cell.setAccessibilityHelp(entry.detail)
         case let .empty(title):
             cell.titleLabel.stringValue = title
-            cell.titleLabel.font = .systemFont(ofSize: 12)
+            cell.titleLabel.font = AppTypography.font()
             cell.titleLabel.textColor = .secondaryLabelColor
             cell.detailLabel.isHidden = true
             cell.separator.isHidden = true
@@ -4201,7 +4148,7 @@ extension MainWindowController: NSOutlineViewDataSource, NSOutlineViewDelegate {
         }
         if node.kind == .group {
             cell.textField?.stringValue = node.title
-            cell.textField?.font = .systemFont(ofSize: 10, weight: .semibold)
+            cell.textField?.font = AppTypography.font(.body, weight: .semibold)
             cell.textField?.textColor = .secondaryLabelColor
         } else {
             cell.imageView?.image = sidebarImage(for: node)
@@ -4264,7 +4211,7 @@ extension MainWindowController: NSOutlineViewDataSource, NSOutlineViewDelegate {
         let title = NSMutableAttributedString(
             string: node.title,
             attributes: [
-                .font: NSFont.systemFont(ofSize: 12),
+                .font: AppTypography.font(),
                 .foregroundColor: NSColor.labelColor,
                 .paragraphStyle: paragraphStyle
             ]
@@ -4275,7 +4222,7 @@ extension MainWindowController: NSOutlineViewDataSource, NSOutlineViewDelegate {
                 NSAttributedString(
                     string: "  ↓ \(tracking.behind)",
                     attributes: [
-                        .font: NSFont.systemFont(ofSize: 11.5, weight: .medium),
+                        .font: AppTypography.font(.secondary, weight: .medium),
                         .foregroundColor: NSColor.systemBlue
                     ]
                 )
@@ -4286,7 +4233,7 @@ extension MainWindowController: NSOutlineViewDataSource, NSOutlineViewDelegate {
                 NSAttributedString(
                     string: "  ↑ \(tracking.ahead)",
                     attributes: [
-                        .font: NSFont.systemFont(ofSize: 11.5, weight: .medium),
+                        .font: AppTypography.font(.secondary, weight: .medium),
                         .foregroundColor: NSColor.systemGreen
                     ]
                 )

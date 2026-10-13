@@ -57,7 +57,7 @@ struct CommitSummary: Decodable {
     let oid: String
     let shortOid: String
     let author: String
-    let isHighlightedAuthor: Bool
+    let isCurrentUserAuthor: Bool
     let authorDate: String
     let committerDate: String
     let summary: String

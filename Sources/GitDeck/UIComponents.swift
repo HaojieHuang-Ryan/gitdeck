@@ -163,7 +163,7 @@ final class ScheduledFetchSettingsView: NSView, NSTextFieldDelegate {
         intervalField.setAccessibilityLabel(
             localizer.text("settings.scheduledFetch.interval.accessibility")
         )
-        intervalField.widthAnchor.constraint(equalToConstant: 88).isActive = true
+        intervalField.widthAnchor.constraint(equalToConstant: AppTypography.scaled(88)).isActive = true
         let formatter = NumberFormatter()
         formatter.numberStyle = .none
         formatter.allowsFloats = false
@@ -181,9 +181,11 @@ final class ScheduledFetchSettingsView: NSView, NSTextFieldDelegate {
         let nextFetchLabel = NSTextField(
             labelWithString: localizer.text("settings.scheduledFetch.next")
         )
-        nextFetchLabel.font = .systemFont(ofSize: 11, weight: .medium)
+        nextFetchLabel.font = AppTypography.font(.secondary, weight: .medium)
         nextFetchLabel.textColor = .secondaryLabelColor
-        nextFetchValue.font = .systemFont(ofSize: 11)
+        nextFetchValue.font = AppTypography.font(.secondary)
+        [intervalLabel, intervalField, minuteLabel].forEach { $0.font = AppTypography.font() }
+        enabledButton.font = AppTypography.font()
         nextFetchValue.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         let nextFetchRow = NSStackView(views: [nextFetchLabel, nextFetchValue])
         nextFetchRow.orientation = .horizontal
@@ -200,6 +202,7 @@ final class ScheduledFetchSettingsView: NSView, NSTextFieldDelegate {
             stack.leadingAnchor.constraint(equalTo: leadingAnchor),
             stack.trailingAnchor.constraint(equalTo: trailingAnchor),
             stack.topAnchor.constraint(equalTo: topAnchor),
+            stack.bottomAnchor.constraint(equalTo: bottomAnchor),
             nextFetchRow.widthAnchor.constraint(equalTo: stack.widthAnchor)
         ])
 
@@ -261,6 +264,8 @@ enum Prompt {
 
         let label = NSTextField(labelWithString: localizer.text(labelKey))
         let field = NSTextField(string: defaultValue)
+        field.font = AppTypography.font()
+        label.font = AppTypography.font()
         field.placeholderString = localizer.text(labelKey)
         field.frame.size.width = 360
 
@@ -268,7 +273,7 @@ enum Prompt {
         stack.orientation = .vertical
         stack.alignment = .leading
         stack.spacing = 6
-        stack.frame = NSRect(x: 0, y: 0, width: 360, height: 54)
+        stack.frame = NSRect(x: 0, y: 0, width: 360, height: AppTypography.scaled(54))
         field.widthAnchor.constraint(equalToConstant: 360).isActive = true
         alert.accessoryView = stack
         alert.window.initialFirstResponder = field
@@ -296,6 +301,7 @@ enum Prompt {
         let firstField = NSTextField(string: firstDefault)
         let secondLabel = NSTextField(labelWithString: localizer.text(secondLabelKey))
         let secondField = NSTextField(string: secondDefault)
+        [firstLabel, firstField, secondLabel, secondField].forEach { $0.font = AppTypography.font() }
         firstField.placeholderString = localizer.text(firstLabelKey)
         secondField.placeholderString = localizer.text(secondLabelKey)
 
@@ -303,7 +309,7 @@ enum Prompt {
         stack.orientation = .vertical
         stack.alignment = .leading
         stack.spacing = 6
-        stack.frame = NSRect(x: 0, y: 0, width: 400, height: 116)
+        stack.frame = NSRect(x: 0, y: 0, width: 400, height: AppTypography.scaled(116))
         firstField.widthAnchor.constraint(equalToConstant: 400).isActive = true
         secondField.widthAnchor.constraint(equalToConstant: 400).isActive = true
         alert.accessoryView = stack
@@ -331,7 +337,7 @@ final class CommitFilesView: NSScrollView, NSTableViewDataSource, NSTableViewDel
         table.addTableColumn(column)
         table.autoresizingMask = .width
         table.headerView = nil
-        table.rowHeight = 28
+        table.rowHeight = AppTypography.scaled(28)
         table.intercellSpacing = .zero
         table.columnAutoresizingStyle = .lastColumnOnlyAutoresizingStyle
         table.dataSource = self
@@ -341,7 +347,7 @@ final class CommitFilesView: NSScrollView, NSTableViewDataSource, NSTableViewDel
         hasVerticalScroller = true
         autohidesScrollers = true
         drawsBackground = false
-        heightAnchor.constraint(equalToConstant: min(360, CGFloat(files.count) * 28)).isActive = true
+        heightAnchor.constraint(equalToConstant: min(360, CGFloat(files.count) * table.rowHeight)).isActive = true
     }
 
     required init?(coder: NSCoder) { nil }

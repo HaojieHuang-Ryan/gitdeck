@@ -8,7 +8,6 @@
 "menu.copy" = "复制";
 "menu.paste" = "粘贴";
 "menu.selectAll" = "全选";
-"menu.scheduledFetchSettings" = "设置 {repository} 的定时 Fetch…";
 "menu.disabledReason" = "不可用：{reason}";
 "menu.quit" = "退出 GitDeck";
 
@@ -27,10 +26,8 @@
 "tabs.radar.currentAccessibility" = "当前代码仓，{status}";
 "tabs.radar.tooltip" = "{root}\n{status}";
 
-"gitIdentity.button.tooltip" = "打开 Git 身份与当前代码仓的定时 Fetch 设置。";
-"gitIdentity.button.accessibility" = "Git 身份与代码仓 Fetch 设置";
-"gitIdentity.menu.global" = "修改全局 Git 信息…";
-"gitIdentity.menu.repository" = "修改项目 Git 信息…";
+"settings.button.tooltip" = "打开统一设置：外观、作者加粗、Git 身份与定时 Fetch。";
+"settings.button.accessibility" = "设置";
 
 "toolbar.open" = "打开";
 "toolbar.fetch" = "获取";
@@ -77,7 +74,6 @@
 "sidebar.favorite.tooltip" = "已星标远程分支";
 "sidebar.favorite.accessibility" = "已星标";
 
-"settings.scheduledFetch.title" = "定时 Fetch — {repository}";
 "settings.scheduledFetch.description" = "为 {repository} 单独设置自动 Fetch；启用状态和分钟间隔不会影响其他代码仓页签。";
 "settings.scheduledFetch.enabled" = "启用定时 Fetch";
 "settings.scheduledFetch.interval" = "每隔";
@@ -137,11 +133,6 @@
 "status.filteredCount" = "显示 {visible} / {total} 条已加载提交";
 "status.operationComplete" = "操作完成";
 "status.loadingGitIdentity" = "正在读取 Git 信息…";
-"status.savingGitIdentity" = "正在保存 Git 信息…";
-"status.globalGitIdentitySaved" = "全局 Git 信息已保存。";
-"status.repositoryGitIdentitySaved" = "项目 Git 信息已保存。";
-"status.scheduledFetchEnabled" = "已为 {repository} 启用定时 Fetch，下次 Fetch：{date}";
-"status.scheduledFetchDisabled" = "已关闭 {repository} 的定时 Fetch。";
 "status.scheduledFetchRunning" = "正在为 {repository} 执行定时 Fetch…";
 "status.scheduledFetchComplete" = "已完成 {repository} 的定时 Fetch。";
 "status.scheduledFetchFailed" = "定时 Fetch 未能更新 {repository}，已保留现有数据。";
@@ -172,8 +163,8 @@
 "dialog.squash.title" = "压缩所选提交";
 "dialog.squash.message" = "合并后的提交信息";
 "dialog.deleteAgain.title" = "再次确认删除";
-"dialog.gitIdentity.global.title" = "修改全局 Git 信息";
-"dialog.gitIdentity.repository.title" = "修改项目 Git 信息";
+"dialog.gitIdentity.global.title" = "全局 Git 身份";
+"dialog.gitIdentity.repository.title" = "项目 Git 身份 — {repository}";
 "dialog.gitIdentity.name" = "姓名（user.name）";
 "dialog.gitIdentity.email" = "邮箱（user.email）";
 "dialog.error.title" = "Git 操作失败";
@@ -338,3 +329,26 @@
 "inspector.loadingChanges" = "正在加载变更文件…";
 "inspector.retryChanges" = "重试";
 "inspector.retryChanges.tooltip" = "重新加载变更文件，保留提交信息。";
+
+"settings.title" = "设置…";
+"settings.appearance" = "外观";
+"settings.authors" = "作者加粗";
+"settings.identity" = "Git 身份";
+"settings.fetch" = "定时 Fetch";
+"settings.noRepository" = "尚未打开仓库。打开仓库后可调整其 Git 身份和定时 Fetch。";
+"settings.font.label" = "界面字号";
+"settings.font.value" = "{size} pt";
+"settings.font.description" = "全局生效：辅助文字比正文小 1pt，标题比正文大 3pt。保存后同步调整文字和列表行高；系统菜单和文件选择器沿用 macOS 样式。";
+"settings.font.reset" = "恢复默认 13pt";
+"settings.font.previewBody" = "正文：提交说明、作者、分支和文件路径";
+"settings.font.previewSecondary" = "辅助文字：状态与补充信息";
+"settings.font.previewTitle" = "提交详情标题";
+"settings.authors.description" = "名单中的作者名称精确匹配并加粗，对所有仓库生效。动态 Git 身份匹配始终保留；删除名单项不会关闭身份匹配。";
+"settings.authors.empty" = "暂无额外作者。";
+"settings.authors.input" = "批量添加作者（每行一个名称）";
+"settings.authors.add" = "添加到名单";
+"settings.authors.add.tooltip" = "添加输入的所有名称，自动去除空行、首尾空格和重复项。";
+"settings.authors.remove" = "删除所选";
+"settings.authors.remove.tooltip" = "删除所选名称。按住 Command 或 Shift 可选择多项。";
+"settings.identity.required" = "修改 Git 身份时，名称和邮箱都不能为空。未修改的空白仓库配置会继续继承全局配置。";
+"settings.saving" = "正在保存设置…";

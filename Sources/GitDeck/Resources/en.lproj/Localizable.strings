@@ -8,7 +8,6 @@
 "menu.copy" = "Copy";
 "menu.paste" = "Paste";
 "menu.selectAll" = "Select All";
-"menu.scheduledFetchSettings" = "Scheduled Fetch Settings for {repository}…";
 "menu.disabledReason" = "Unavailable: {reason}";
 "menu.quit" = "Quit GitDeck";
 
@@ -27,10 +26,8 @@
 "tabs.radar.currentAccessibility" = "Current repository, {status}";
 "tabs.radar.tooltip" = "{root}\n{status}";
 
-"gitIdentity.button.tooltip" = "Open Git identity and scheduled Fetch settings for the current repository.";
-"gitIdentity.button.accessibility" = "Git identity and repository Fetch settings";
-"gitIdentity.menu.global" = "Edit Global Git Identity…";
-"gitIdentity.menu.repository" = "Edit Repository Git Identity…";
+"settings.button.tooltip" = "Open settings for appearance, bold authors, Git identity and scheduled Fetch.";
+"settings.button.accessibility" = "Settings";
 
 "toolbar.open" = "Open";
 "toolbar.fetch" = "Fetch";
@@ -77,7 +74,6 @@
 "sidebar.favorite.tooltip" = "Starred remote branch";
 "sidebar.favorite.accessibility" = "Starred";
 
-"settings.scheduledFetch.title" = "Scheduled Fetch — {repository}";
 "settings.scheduledFetch.description" = "Configure automatic Fetch for {repository}. Its enabled state and minute interval are stored separately from other repository tabs.";
 "settings.scheduledFetch.enabled" = "Enable scheduled Fetch";
 "settings.scheduledFetch.interval" = "Fetch every";
@@ -137,11 +133,6 @@
 "status.filteredCount" = "Showing {visible} of {total} loaded commits";
 "status.operationComplete" = "Operation complete";
 "status.loadingGitIdentity" = "Loading Git identity…";
-"status.savingGitIdentity" = "Saving Git identity…";
-"status.globalGitIdentitySaved" = "Global Git identity saved.";
-"status.repositoryGitIdentitySaved" = "Repository Git identity saved.";
-"status.scheduledFetchEnabled" = "Scheduled Fetch enabled for {repository}. Next Fetch: {date}";
-"status.scheduledFetchDisabled" = "Scheduled Fetch disabled for {repository}.";
 "status.scheduledFetchRunning" = "Running scheduled Fetch for {repository}…";
 "status.scheduledFetchComplete" = "Scheduled Fetch completed for {repository}.";
 "status.scheduledFetchFailed" = "Scheduled Fetch could not update {repository}; existing data was kept.";
@@ -172,8 +163,8 @@
 "dialog.squash.title" = "Squash selected commits";
 "dialog.squash.message" = "Combined commit message";
 "dialog.deleteAgain.title" = "Confirm deletion again";
-"dialog.gitIdentity.global.title" = "Edit Global Git Identity";
-"dialog.gitIdentity.repository.title" = "Edit Repository Git Identity";
+"dialog.gitIdentity.global.title" = "Global Git identity";
+"dialog.gitIdentity.repository.title" = "Repository Git identity — {repository}";
 "dialog.gitIdentity.name" = "Name (user.name)";
 "dialog.gitIdentity.email" = "Email (user.email)";
 "dialog.error.title" = "Git operation failed";
@@ -338,3 +329,26 @@
 "inspector.loadingChanges" = "Loading changed files…";
 "inspector.retryChanges" = "Retry";
 "inspector.retryChanges.tooltip" = "Retry loading changed files while keeping the commit information.";
+
+"settings.title" = "Settings…";
+"settings.appearance" = "Appearance";
+"settings.authors" = "Bold authors";
+"settings.identity" = "Git identity";
+"settings.fetch" = "Scheduled Fetch";
+"settings.noRepository" = "Open a repository to configure its Git identity and scheduled Fetch.";
+"settings.font.label" = "Interface text size";
+"settings.font.value" = "{size} pt";
+"settings.font.description" = "Applies across the app: secondary text is 1pt smaller and headings 3pt larger. Saving updates text and row heights. System menus and file dialogs keep macOS styling.";
+"settings.font.reset" = "Reset to 13pt";
+"settings.font.previewBody" = "Body: commit messages, authors, branches and file paths";
+"settings.font.previewSecondary" = "Secondary: status and supporting information";
+"settings.font.previewTitle" = "Commit detail heading";
+"settings.authors.description" = "Exact author names in this list are bold in every repository. Dynamic Git identity matching remains active even when an entry is removed.";
+"settings.authors.empty" = "No additional authors.";
+"settings.authors.input" = "Add authors in bulk (one name per line)";
+"settings.authors.add" = "Add to list";
+"settings.authors.add.tooltip" = "Add all entered names, removing blank lines, surrounding whitespace and duplicates.";
+"settings.authors.remove" = "Remove selected";
+"settings.authors.remove.tooltip" = "Remove selected names. Hold Command or Shift to select multiple entries.";
+"settings.identity.required" = "When editing a Git identity, both name and email are required. Unchanged blank repository settings continue to inherit global configuration.";
+"settings.saving" = "Saving settings…";

@@ -123,7 +123,7 @@ struct CommitSummary {
     oid: String,
     short_oid: String,
     author: String,
-    is_highlighted_author: bool,
+    is_current_user_author: bool,
     author_date: String,
     committer_date: String,
     summary: String,
@@ -811,11 +811,7 @@ fn reference_ahead_behind(root: &Path, reference: &str, upstream: Option<&str>) 
     (ahead, behind)
 }
 
-fn is_highlighted_author(author: &str, email: &str, identity: &GitIdentity) -> bool {
-    // Explicit display alias, not evidence that the commit originated on this machine.
-    if author == "HaojieHuang" {
-        return true;
-    }
+fn is_current_user_author(author: &str, email: &str, identity: &GitIdentity) -> bool {
     if let Some(configured_email) = &identity.email {
         return email.trim().eq_ignore_ascii_case(configured_email);
     }
@@ -862,7 +858,7 @@ fn load_commits(
             oid: fields[0].to_string(),
             short_oid: fields[1].to_string(),
             author: fields[2].to_string(),
-            is_highlighted_author: is_highlighted_author(fields[2], fields[7], &identity),
+            is_current_user_author: is_current_user_author(fields[2], fields[7], &identity),
             author_date: fields[3].to_string(),
             committer_date: fields[4].to_string(),
             summary: fields[5].to_string(),
