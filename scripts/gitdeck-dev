@@ -38,6 +38,7 @@ Commands:
   demo [--jobs N] [--] [repo ...]   Reuse the running app, or build debug and launch it.
   install [--jobs N]                 Install or update ~/Applications/GitDeck.app.
   verify [--jobs N]                  Run checks required by the current diff.
+  profile-details <repo> [count]    Measure detail loading in the headless app (default 5).
   clean                              Clean only this worktree's generated outputs.
   finish --push-main [--jobs N]      Publish, update/restart the installed app, and clean the task.
   help                               Show this help.
@@ -1002,6 +1003,19 @@ cmd_verify() {
     verify_changes "$jobs"
 }
 
+cmd_profile_details() {
+    [ "$#" -ge 1 ] && [ "$#" -le 2 ] || usage_error "profile-details requires a repository and optional count."
+    local repository="${1:A}"
+    local count="${2:-5}"
+    [[ "$count" == <1-50> ]] || usage_error "count must be between 1 and 50."
+    acquire_lock demo
+    ensure_outputs_cleanable "$PROJECT_ROOT"
+    build_with_lock release "$DEFAULT_JOBS"
+    GITDECK_PROFILE_DETAILS="$count" GIT_NO_LAZY_FETCH=1 \
+        "$APP_EXECUTABLE" --gitdeck-headless-smoke "$repository"
+    release_lock demo
+}
+
 cmd_clean() {
     [ "$#" -eq 0 ] || usage_error "clean does not accept arguments."
     clean_with_lock
@@ -1041,6 +1055,7 @@ case "$command_name" in
     demo) cmd_demo "$@" ;;
     install) cmd_install "$@" ;;
     verify) cmd_verify "$@" ;;
+    profile-details) cmd_profile_details "$@" ;;
     clean) cmd_clean "$@" ;;
     finish) cmd_finish "$@" ;;
     help|-h|--help) print_help ;;

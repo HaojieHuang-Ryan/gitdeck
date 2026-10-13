@@ -316,3 +316,49 @@ enum Prompt {
         return (first, second)
     }
 }
+
+final class CommitFilesView: NSScrollView, NSTableViewDataSource, NSTableViewDelegate {
+    private let files: [CommitFileChange]
+    private let rowView: (CommitFileChange) -> NSView
+    private let table = NSTableView()
+
+    init(files: [CommitFileChange], label: String, rowView: @escaping (CommitFileChange) -> NSView) {
+        self.files = files
+        self.rowView = rowView
+        super.init(frame: .zero)
+        let column = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("file"))
+        column.resizingMask = .autoresizingMask
+        table.addTableColumn(column)
+        table.autoresizingMask = .width
+        table.headerView = nil
+        table.rowHeight = 28
+        table.intercellSpacing = .zero
+        table.columnAutoresizingStyle = .lastColumnOnlyAutoresizingStyle
+        table.dataSource = self
+        table.delegate = self
+        table.setAccessibilityLabel(label)
+        documentView = table
+        hasVerticalScroller = true
+        autohidesScrollers = true
+        drawsBackground = false
+        heightAnchor.constraint(equalToConstant: min(360, CGFloat(files.count) * 28)).isActive = true
+    }
+
+    required init?(coder: NSCoder) { nil }
+
+    func numberOfRows(in tableView: NSTableView) -> Int { files.count }
+
+    func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
+        let content = rowView(files[row])
+        let cell = NSTableCellView()
+        content.translatesAutoresizingMaskIntoConstraints = false
+        cell.addSubview(content)
+        NSLayoutConstraint.activate([
+            content.leadingAnchor.constraint(equalTo: cell.leadingAnchor),
+            content.trailingAnchor.constraint(equalTo: cell.trailingAnchor),
+            content.centerYAnchor.constraint(equalTo: cell.centerYAnchor)
+        ])
+        cell.setAccessibilityLabel(files[row].path)
+        return cell
+    }
+}

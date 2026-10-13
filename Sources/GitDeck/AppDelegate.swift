@@ -58,6 +58,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         let repositoryPaths = pendingRepositoryPaths + AppLaunchOptions.repositoryPaths
         pendingRepositoryPaths.removeAll()
+        if AppLaunchOptions.isHeadlessSmoke,
+           let countValue = ProcessInfo.processInfo.environment["GITDECK_PROFILE_DETAILS"],
+           let count = Int(countValue), (1...50).contains(count),
+           repositoryPaths.count == 1 {
+            DispatchQueue.global().asyncAfter(deadline: .now() + 120) {
+                fputs("Detail profile timed out after 120 seconds.\n", stderr)
+                exit(2)
+            }
+            controller.profileCommitDetails(path: repositoryPaths[0], count: count)
+            return
+        }
         if !repositoryPaths.isEmpty {
             controller.loadRepositories(paths: repositoryPaths)
         } else if !AppLaunchOptions.isHeadlessSmoke,

@@ -31,13 +31,22 @@ final class RustCore {
         return try decode(pointer, as: [CommitSummary].self)
     }
 
-    func commitDetail(path: String, oid: String) throws -> CommitDetail {
+    func commitMetadata(path: String, oid: String) throws -> CommitMetadata {
         let pointer = path.withCString { pathPointer in
             oid.withCString { oidPointer in
-                gr_commit_detail(pathPointer, oidPointer)
+                gr_commit_metadata(pathPointer, oidPointer)
             }
         }
-        return try decode(pointer, as: CommitDetail.self)
+        return try decode(pointer, as: CommitMetadata.self)
+    }
+
+    func commitChanges(path: String, oid: String) throws -> CommitChanges {
+        let pointer = path.withCString { pathPointer in
+            oid.withCString { oidPointer in
+                gr_commit_changes(pathPointer, oidPointer)
+            }
+        }
+        return try decode(pointer, as: CommitChanges.self)
     }
 
     func gitIdentity(scope: GitIdentityScope, path: String?) throws -> GitIdentity {

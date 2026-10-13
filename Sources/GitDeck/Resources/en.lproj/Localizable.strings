@@ -334,3 +334,7 @@
 "error.invalidRemoteBranch" = "“{name}” is not a valid remote branch.";
 "error.remoteNotFound" = "No configured remote matches {name}.";
 "error.remoteHead" = "The remote HEAD pointer cannot be deleted.";
+
+"inspector.loadingChanges" = "Loading changed files…";
+"inspector.retryChanges" = "Retry";
+"inspector.retryChanges.tooltip" = "Retry loading changed files while keeping the commit information.";

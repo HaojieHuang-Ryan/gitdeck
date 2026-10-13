@@ -334,3 +334,7 @@
 "error.invalidRemoteBranch" = "“{name}”不是有效的远程分支。";
 "error.remoteNotFound" = "没有找到与 {name} 匹配的远程仓库。";
 "error.remoteHead" = "不能删除远程 HEAD 指针。";
+
+"inspector.loadingChanges" = "正在加载变更文件…";
+"inspector.retryChanges" = "重试";
+"inspector.retryChanges.tooltip" = "重新加载变更文件，保留提交信息。";

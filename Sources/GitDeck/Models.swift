@@ -130,7 +130,7 @@ final class RepositorySession {
     }
 }
 
-struct CommitDetail: Decodable {
+struct CommitMetadata: Decodable {
     let oid: String
     let shortOid: String
     let subject: String
@@ -141,7 +141,9 @@ struct CommitDetail: Decodable {
     let committerName: String
     let committerEmail: String
     let committerDate: String
-    let decorations: String
+}
+
+struct CommitChanges: Decodable {
     let files: [CommitFileChange]
     let additions: UInt64
     let deletions: UInt64

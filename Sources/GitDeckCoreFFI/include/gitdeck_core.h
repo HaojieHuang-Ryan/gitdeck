@@ -6,7 +6,9 @@
 char *gr_discover_repository(const char *path);
 char *gr_repository_snapshot(const char *path, uint32_t commit_limit);
 char *gr_commit_history(const char *path, const char *revision, uint32_t commit_limit);
-char *gr_commit_detail(const char *path, const char *oid);
+// Each returned JSON string is owned by the caller and must be freed once with gr_string_free.
+char *gr_commit_metadata(const char *path, const char *oid);
+char *gr_commit_changes(const char *path, const char *oid);
 char *gr_git_identity(const char *query_json);
 char *gr_set_git_identity(const char *update_json);
 char *gr_available_commands(const char *path, const char *context_json);

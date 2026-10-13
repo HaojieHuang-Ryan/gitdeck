@@ -259,7 +259,12 @@ final class MainWindowController: NSWindowController {
     private let inspectorDocumentView = FlippedView()
     private let inspectorContentStack = NSStackView()
     private weak var inspectorPane: NSView?
-    private var displayedCommitDetail: CommitDetail?
+    private var displayedCommitMetadata: CommitMetadata?
+    private var displayedCommitChanges: CommitChanges?
+    private var displayedCommitChangesError: Error?
+    private var inspectorChangesStack = NSStackView()
+    private let detailLoader = CommitDetailLoader()
+    private var detailSelectionKey: String?
     private var inspectorUsesCompactLayout = false
     private var inspectorLayoutUpdateGeneration = 0
 
@@ -1138,7 +1143,9 @@ final class MainWindowController: NSWindowController {
     }
 
     private func showInspectorEmptyState() {
-        displayedCommitDetail = nil
+        detailLoader.cancel()
+        detailSelectionKey = nil
+        displayedCommitMetadata = nil
         setInspectorHeader(
             title: localizer.text("inspector.title"),
             showsHelp: true
@@ -1152,7 +1159,9 @@ final class MainWindowController: NSWindowController {
     }
 
     private func showInspectorLoading(commit: CommitSummary) {
-        displayedCommitDetail = nil
+        displayedCommitMetadata = nil
+        displayedCommitChanges = nil
+        displayedCommitChangesError = nil
         let subtitle = [commit.shortOid, commit.decorations]
             .filter { !$0.isEmpty }
             .joined(separator: " · ")
@@ -1177,7 +1186,7 @@ final class MainWindowController: NSWindowController {
     }
 
     private func showInspectorText(title: String, text: String, monospaced: Bool = false) {
-        displayedCommitDetail = nil
+        displayedCommitMetadata = nil
         setInspectorHeader(title: title, showsHelp: false)
         replaceInspectorContent(with: [makeInspectorText(text, monospaced: monospaced)])
     }
@@ -1252,7 +1261,7 @@ final class MainWindowController: NSWindowController {
         return row
     }
 
-    private func makeInformationSection(detail: CommitDetail, compact: Bool) -> NSView {
+    private func makeInformationSection(detail: CommitMetadata, compact: Bool) -> NSView {
         let identityDiffers = detail.authorName != detail.committerName
             || detail.authorEmail != detail.committerEmail
         let dateDiffers = detail.authorDate != detail.committerDate
@@ -1314,7 +1323,7 @@ final class MainWindowController: NSWindowController {
         )
     }
 
-    private func makeMessageSection(detail: CommitDetail) -> NSView {
+    private func makeMessageSection(detail: CommitMetadata) -> NSView {
         let body = detail.body.isEmpty
             ? localizer.text("inspector.noMessage")
             : detail.body
@@ -1329,7 +1338,7 @@ final class MainWindowController: NSWindowController {
         )
     }
 
-    private func makeChangeSummary(detail: CommitDetail) -> NSView {
+    private func makeChangeSummary(detail: CommitChanges) -> NSView {
         let files = NSTextField(
             labelWithString: localizer.text(
                 "inspector.filesChanged",
@@ -1405,53 +1414,69 @@ final class MainWindowController: NSWindowController {
         return row
     }
 
-    private func makeFilesList(detail: CommitDetail) -> NSView {
+    private func makeFilesList(detail: CommitChanges) -> NSView {
         guard !detail.files.isEmpty else {
             return makeInspectorText(
                 localizer.text("inspector.noFiles"),
                 color: .secondaryLabelColor
             )
         }
-        let stack = NSStackView()
-        stack.orientation = .vertical
-        stack.alignment = .leading
-        stack.spacing = 5
-        for (index, file) in detail.files.enumerated() {
-            if index > 0 {
-                let separator = NSBox()
-                separator.boxType = .separator
-                stack.addArrangedSubview(separator)
-                separator.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
-            }
-            let row = makeFileRow(file: file)
-            stack.addArrangedSubview(row)
-            row.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
+        return CommitFilesView(
+            files: detail.files,
+            label: localizer.text("inspector.section.changes")
+        ) { [weak self] file in
+            self?.makeFileRow(file: file) ?? NSView()
         }
-        return stack
     }
 
-    private func makeChangesSection(detail: CommitDetail) -> NSView {
-        makeInspectorSection(
-            titleKey: "inspector.section.changes",
-            views: [makeChangeSummary(detail: detail), makeFilesList(detail: detail)]
-        )
+    private func renderInspectorChanges() {
+        for view in inspectorChangesStack.arrangedSubviews {
+            inspectorChangesStack.removeArrangedSubview(view)
+            view.removeFromSuperview()
+        }
+        let views: [NSView]
+        if let changes = displayedCommitChanges {
+            views = [makeChangeSummary(detail: changes), makeFilesList(detail: changes)]
+        } else if let error = displayedCommitChangesError {
+            let retry = NSButton(
+                title: localizer.text("inspector.retryChanges"),
+                target: self,
+                action: #selector(retryCommitChanges(_:))
+            )
+            retry.toolTip = localizer.text("inspector.retryChanges.tooltip")
+            views = [makeInspectorText(errorText(error)), retry]
+        } else {
+            views = [makeInspectorText(localizer.text("inspector.loadingChanges"), color: .secondaryLabelColor)]
+        }
+        inspectorChangesStack.orientation = .vertical
+        inspectorChangesStack.alignment = .leading
+        inspectorChangesStack.spacing = 8
+        for view in views {
+            inspectorChangesStack.addArrangedSubview(view)
+            view.widthAnchor.constraint(equalTo: inspectorChangesStack.widthAnchor).isActive = true
+        }
+        inspectorDocumentView.layoutSubtreeIfNeeded()
     }
 
-    private func renderInspectorDetail(_ detail: CommitDetail) {
-        displayedCommitDetail = detail
+    @objc private func retryCommitChanges(_ sender: Any?) {
+        detailSelectionKey = nil
+        loadSelectedCommit()
+    }
+
+    private func renderInspectorMetadata(_ detail: CommitMetadata) {
+        displayedCommitMetadata = detail
         inspectorUsesCompactLayout = (inspectorPane?.bounds.width ?? 0) < 380
-        let subtitle = [detail.shortOid, detail.decorations]
+        let decorations = visibleCommits.first(where: { $0.oid == detail.oid })?.decorations ?? ""
+        let subtitle = [detail.shortOid, decorations]
             .filter { !$0.isEmpty }
             .joined(separator: " · ")
-        setInspectorHeader(
-            title: detail.subject,
-            subtitle: subtitle,
-            showsHelp: false
-        )
+        setInspectorHeader(title: detail.subject, subtitle: subtitle, showsHelp: false)
+        inspectorChangesStack = NSStackView()
+        renderInspectorChanges()
         replaceInspectorContent(with: [
             makeInformationSection(detail: detail, compact: inspectorUsesCompactLayout),
             makeMessageSection(detail: detail),
-            makeChangesSection(detail: detail)
+            makeInspectorSection(titleKey: "inspector.section.changes", views: [inspectorChangesStack])
         ])
     }
 
@@ -1544,8 +1569,8 @@ final class MainWindowController: NSWindowController {
         repositoryRadarRelativeDateFormatter.unitsStyle = .abbreviated
         repositoryRadarRelativeDateFormatter.dateTimeStyle = .numeric
 
-        if let detail = displayedCommitDetail {
-            renderInspectorDetail(detail)
+        if let detail = displayedCommitMetadata {
+            renderInspectorMetadata(detail)
         } else if selectedOid == nil {
             showInspectorEmptyState()
         }
@@ -1634,6 +1659,7 @@ final class MainWindowController: NSWindowController {
                     return (info, snapshot)
                 }
                 DispatchQueue.main.async {
+                    self.detailLoader.invalidate()
                     for (info, snapshot) in loaded {
                         if let existing = self.repositorySessions.first(where: {
                             $0.info.root == info.root
@@ -1785,6 +1811,7 @@ final class MainWindowController: NSWindowController {
                         self.setBusy(false)
                         return
                     }
+                    self.detailLoader.invalidate()
                     if shouldFollowCurrentBranch {
                         session.followCurrent(snapshot: snapshot)
                     } else {
@@ -1804,6 +1831,8 @@ final class MainWindowController: NSWindowController {
     }
 
     private func renderActiveSession() {
+        detailLoader.cancel()
+        detailSelectionKey = nil
         saveRenderedSidebarState()
         guard let session = activeSession else {
             visibleCommits = []
@@ -2130,6 +2159,7 @@ final class MainWindowController: NSWindowController {
                    let session = self.repositorySessions.first(where: {
                         $0.id == update.sessionID
                    }) {
+                    self.detailLoader.invalidate()
                     if session.followsCurrentBranch {
                         session.followCurrent(snapshot: update.snapshot)
                     } else {
@@ -2428,41 +2458,111 @@ final class MainWindowController: NSWindowController {
             .path
     }
 
-    private func loadSelectedCommit() {
-        let row = commitTable.selectedRow
-        guard row >= 0, row < visibleCommits.count,
-              let session = activeSession else {
-            return
-        }
-        let sessionID = session.id
-        let root = session.info.root
-        let commit = visibleCommits[row]
-        selectedOid = commit.oid
-        showInspectorLoading(commit: commit)
+    private var profileRows: [Int] = []
+    private var profileSelecting = false
+    private var profileSample = 0
 
+    func profileCommitDetails(path: String, count: Int) {
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             guard let self else { return }
             do {
-                let detail = try self.core.commitDetail(path: root, oid: commit.oid)
+                let info = try self.core.discover(path: path)
+                let snapshot = try self.core.snapshot(path: info.root)
                 DispatchQueue.main.async {
-                    guard self.activeSessionID == sessionID,
-                          self.selectedOid == detail.oid else {
-                        return
-                    }
-                    self.renderInspectorDetail(detail)
+                    let session = RepositorySession(info: info, snapshot: snapshot)
+                    self.repositorySessions = [session]
+                    self.activeSessionID = session.id
+                    self.profileSelecting = true
+                    self.applyFilter("")
+                    self.profileSelecting = false
+                    let rows = Array(0..<min(count, self.visibleCommits.count))
+                    self.profileRows = rows + rows
+                    self.advanceDetailProfile()
                 }
             } catch {
-                DispatchQueue.main.async {
-                    guard self.activeSessionID == sessionID,
-                          self.selectedOid == commit.oid else {
-                        return
-                    }
-                    self.showInspectorText(
-                        title: commit.summary,
-                        text: self.errorText(error)
-                    )
+                fputs("Detail profile could not load repository.\n", stderr)
+                exit(1)
+            }
+        }
+    }
+
+    private func advanceDetailProfile() {
+        guard !profileRows.isEmpty else { exit(0) }
+        let row = profileRows.removeFirst()
+        profileSample += 1
+        profileSelecting = true
+        commitTable.selectRowIndexes(IndexSet(integer: row), byExtendingSelection: false)
+        profileSelecting = false
+        detailSelectionKey = nil
+        loadSelectedCommit()
+    }
+
+    private func finishDetailProfile(_ values: [String: Double], files: Int) {
+        guard profileSample > 0 else { return }
+        let stages = values.keys.sorted().map {
+            "\($0)=\(String(format: "%.2f", values[$0]!))ms"
+        }.joined(separator: " ")
+        print("detail sample=\(profileSample) files=\(files) \(stages)")
+        fflush(stdout)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
+            self.advanceDetailProfile()
+        }
+    }
+
+    private func loadSelectedCommit() {
+        guard !profileSelecting else { return }
+        let row = commitTable.selectedRow
+        guard row >= 0, row < visibleCommits.count, let session = activeSession else { return }
+        let commit = visibleCommits[row]
+        let key = "\(session.id):\(commit.oid)"
+        guard detailSelectionKey != key else { return }
+        detailSelectionKey = key
+        selectedOid = commit.oid
+        let started = ProcessInfo.processInfo.systemUptime
+        showInspectorLoading(commit: commit)
+        let loadingDone = ProcessInfo.processInfo.systemUptime
+        var measurements = ["loading": (loadingDone - started) * 1000]
+        detailLoader.load(path: session.info.root, oid: commit.oid) { [weak self] result, timing in
+            guard let self, self.detailSelectionKey == key else { return }
+            let renderStarted = ProcessInfo.processInfo.systemUptime
+            switch result {
+            case let .success(metadata):
+                self.renderInspectorMetadata(metadata)
+                let finished = ProcessInfo.processInfo.systemUptime
+                measurements["metadataQueue"] = timing.queue
+                measurements["metadataRead"] = timing.read
+                measurements["metadataMainWait"] = timing.mainWait
+                measurements["metadataRender"] = (finished - renderStarted) * 1000
+                measurements["informationReady"] = (finished - started) * 1000
+            case let .failure(error):
+                self.detailSelectionKey = nil
+                self.showInspectorText(title: commit.summary, text: self.errorText(error))
+                if self.profileSample > 0 {
+                    fputs("Detail profile failed during metadata read.\n", stderr)
+                    exit(1)
                 }
             }
+        } changes: { [weak self] result, timing in
+            guard let self, self.detailSelectionKey == key else { return }
+            let renderStarted = ProcessInfo.processInfo.systemUptime
+            switch result {
+            case let .success(changes):
+                self.displayedCommitChanges = changes
+            case let .failure(error):
+                self.displayedCommitChangesError = error
+            }
+            self.renderInspectorChanges()
+            let finished = ProcessInfo.processInfo.systemUptime
+            measurements["changesQueue"] = timing.queue
+            measurements["changesRead"] = timing.read
+            measurements["changesMainWait"] = timing.mainWait
+            measurements["changesRender"] = (finished - renderStarted) * 1000
+            measurements["total"] = (finished - started) * 1000
+            if case .failure = result, self.profileSample > 0 {
+                fputs("Detail profile failed during changed-file read.\n", stderr)
+                exit(1)
+            }
+            self.finishDetailProfile(measurements, files: self.displayedCommitChanges?.files.count ?? 0)
         }
     }
 
@@ -3727,12 +3827,12 @@ extension MainWindowController: NSSplitViewDelegate {
             guard let self,
                   let splitView,
                   updateGeneration == self.inspectorLayoutUpdateGeneration,
-                  let detail = self.displayedCommitDetail else {
+                  let detail = self.displayedCommitMetadata else {
                 return
             }
             let usesCompactLayout = splitView.arrangedSubviews[2].bounds.width < 380
             guard usesCompactLayout != self.inspectorUsesCompactLayout else { return }
-            self.renderInspectorDetail(detail)
+            self.renderInspectorMetadata(detail)
         }
     }
 }

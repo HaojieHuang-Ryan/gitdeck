@@ -168,7 +168,7 @@ struct WorktreeSummary {
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
-struct CommitDetail {
+struct CommitMetadata {
     oid: String,
     short_oid: String,
     subject: String,
@@ -179,7 +179,11 @@ struct CommitDetail {
     committer_name: String,
     committer_email: String,
     committer_date: String,
-    decorations: String,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct CommitChanges {
     files: Vec<CommitFileChange>,
     additions: u64,
     deletions: u64,
@@ -1011,8 +1015,13 @@ fn load_worktrees(root: &Path) -> Result<Vec<WorktreeSummary>, CoreError> {
     Ok(worktrees)
 }
 
-fn commit_diff_output(root: &Path, oid: &str, format: &str) -> Result<String, CoreError> {
-    let mut args = if let Some(parent) = parent_oid(root, oid) {
+fn commit_diff_output(
+    root: &Path,
+    oid: &str,
+    parent: Option<&str>,
+    format: &str,
+) -> Result<String, CoreError> {
+    let mut args = if let Some(parent) = parent {
         vec![
             "diff".to_string(),
             "--no-color".to_string(),
@@ -1020,7 +1029,7 @@ fn commit_diff_output(root: &Path, oid: &str, format: &str) -> Result<String, Co
             "--find-renames".to_string(),
             format.to_string(),
             "-z".to_string(),
-            parent,
+            parent.to_string(),
             oid.to_string(),
         ]
     } else {
@@ -1146,10 +1155,10 @@ fn parse_file_counts(
     Ok(counts)
 }
 
-fn commit_detail(path: &str, oid: &str) -> Result<CommitDetail, CoreError> {
+fn commit_metadata(path: &str, oid: &str) -> Result<CommitMetadata, CoreError> {
     let root = repository_root(path)?;
     validate_oid(&root, oid)?;
-    let metadata_format = "%H%x00%h%x00%s%x00%b%x00%an%x00%ae%x00%aI%x00%cn%x00%ce%x00%cI%x00%D";
+    let metadata_format = "%H%x00%h%x00%s%x00%b%x00%an%x00%ae%x00%aI%x00%cn%x00%ce%x00%cI";
     let metadata = run_git(
         &root,
         &[
@@ -1161,16 +1170,34 @@ fn commit_detail(path: &str, oid: &str) -> Result<CommitDetail, CoreError> {
         ],
     )?
     .stdout;
-    let fields = metadata.splitn(11, '\0').collect::<Vec<_>>();
-    if fields.len() != 11 {
+    let fields = metadata.splitn(10, '\0').collect::<Vec<_>>();
+    if fields.len() != 10 {
         return Err(invalid_commit_detail(
             oid,
             "unexpected metadata field count",
         ));
     }
 
-    let status_output = commit_diff_output(&root, oid, "--name-status")?;
-    let count_output = commit_diff_output(&root, oid, "--numstat")?;
+    Ok(CommitMetadata {
+        oid: fields[0].to_string(),
+        short_oid: fields[1].to_string(),
+        subject: fields[2].to_string(),
+        body: fields[3].trim().to_string(),
+        author_name: fields[4].to_string(),
+        author_email: fields[5].to_string(),
+        author_date: fields[6].to_string(),
+        committer_name: fields[7].to_string(),
+        committer_email: fields[8].to_string(),
+        committer_date: fields[9].trim().to_string(),
+    })
+}
+
+fn commit_changes(path: &str, oid: &str) -> Result<CommitChanges, CoreError> {
+    let root = repository_root(path)?;
+    validate_oid(&root, oid)?;
+    let parent = parent_oid(&root, oid);
+    let status_output = commit_diff_output(&root, oid, parent.as_deref(), "--name-status")?;
+    let count_output = commit_diff_output(&root, oid, parent.as_deref(), "--numstat")?;
     let mut files = parse_file_statuses(oid, &status_output)?;
     let mut file_counts = parse_file_counts(oid, &count_output)?;
     for file in &mut files {
@@ -1193,18 +1220,7 @@ fn commit_detail(path: &str, oid: &str) -> Result<CommitDetail, CoreError> {
     let additions = files.iter().filter_map(|file| file.additions).sum();
     let deletions = files.iter().filter_map(|file| file.deletions).sum();
 
-    Ok(CommitDetail {
-        oid: fields[0].to_string(),
-        short_oid: fields[1].to_string(),
-        subject: fields[2].to_string(),
-        body: fields[3].trim().to_string(),
-        author_name: fields[4].to_string(),
-        author_email: fields[5].to_string(),
-        author_date: fields[6].to_string(),
-        committer_name: fields[7].to_string(),
-        committer_email: fields[8].to_string(),
-        committer_date: fields[9].to_string(),
-        decorations: fields[10].trim().to_string(),
+    Ok(CommitChanges {
         files,
         additions,
         deletions,
@@ -3090,16 +3106,34 @@ pub unsafe extern "C" fn gr_commit_history(
 }
 
 #[unsafe(no_mangle)]
-/// Returns JSON details for `oid` in the repository at `path`.
+/// Returns commit metadata for `oid` in the repository at `path`.
 ///
 /// # Safety
 ///
 /// `path` and `oid` must point to valid, NUL-terminated UTF-8 strings.
-pub unsafe extern "C" fn gr_commit_detail(path: *const c_char, oid: *const c_char) -> *mut c_char {
+pub unsafe extern "C" fn gr_commit_metadata(
+    path: *const c_char,
+    oid: *const c_char,
+) -> *mut c_char {
     let result = (|| {
         let path = unsafe { string_argument(path, "path") }?;
         let oid = unsafe { string_argument(oid, "oid") }?;
-        commit_detail(&path, &oid)
+        commit_metadata(&path, &oid)
+    })();
+    api_json(result)
+}
+
+#[unsafe(no_mangle)]
+/// Returns changed files and counts for `oid` in the repository at `path`.
+///
+/// # Safety
+///
+/// `path` and `oid` must point to valid, NUL-terminated UTF-8 strings.
+pub unsafe extern "C" fn gr_commit_changes(path: *const c_char, oid: *const c_char) -> *mut c_char {
+    let result = (|| {
+        let path = unsafe { string_argument(path, "path") }?;
+        let oid = unsafe { string_argument(oid, "oid") }?;
+        commit_changes(&path, &oid)
     })();
     api_json(result)
 }
