@@ -271,6 +271,10 @@ final class MainWindowController: NSWindowController {
 
     private let isoDateFormatter = ISO8601DateFormatter()
     private let displayDateFormatter = DateFormatter()
+    private let commitTimeFormatter = DateFormatter()
+    private let commitDayFormatter = DateFormatter()
+    private let commitYearFormatter = DateFormatter()
+    private let fullCommitDateFormatter = DateFormatter()
     private let repositoryRadarRelativeDateFormatter = RelativeDateTimeFormatter()
 
     init(localizer: Localizer) {
@@ -838,6 +842,12 @@ final class MainWindowController: NSWindowController {
     @objc private func refreshRepositoryRadarRelativeTimes(_ timer: Timer) {
         guard timer === repositoryRadarDisplayTimer, !repositorySessions.isEmpty else { return }
         rebuildRepositoryTabs()
+        if let column = commitTable.tableColumns.firstIndex(of: dateColumn) {
+            commitTable.reloadData(
+                forRowIndexes: IndexSet(integersIn: 0..<visibleCommits.count),
+                columnIndexes: IndexSet(integer: column)
+            )
+        }
     }
 
     @objc private func selectRepositoryTab(_ sender: NSButton) {
@@ -1517,6 +1527,17 @@ final class MainWindowController: NSWindowController {
         displayDateFormatter.timeZone = .autoupdatingCurrent
         displayDateFormatter.dateStyle = .short
         displayDateFormatter.timeStyle = .short
+        for formatter in [
+            commitTimeFormatter, commitDayFormatter, commitYearFormatter, fullCommitDateFormatter
+        ] {
+            formatter.locale = Locale(identifier: localizer.languageCode)
+            formatter.timeZone = .autoupdatingCurrent
+        }
+        commitTimeFormatter.setLocalizedDateFormatFromTemplate("HHmm")
+        commitDayFormatter.setLocalizedDateFormatFromTemplate("MMMddHHmm")
+        commitYearFormatter.setLocalizedDateFormatFromTemplate("yyyyMMMddHHmm")
+        fullCommitDateFormatter.dateStyle = .long
+        fullCommitDateFormatter.timeStyle = .long
         repositoryRadarRelativeDateFormatter.locale = Locale(
             identifier: localizer.languageCode
         )
@@ -2455,18 +2476,15 @@ final class MainWindowController: NSWindowController {
             return
         }
 
-        let local = snapshot.references
-            .filter { $0.kind == "local" }
-            .map { reference in
-                SidebarNode(
-                    id: reference.fullName,
-                    title: reference.isCurrent ? "✓ \(reference.name)" : reference.name,
-                    kind: .branch,
-                    reference: reference
-                )
-            }
-        let remote = makeRemoteBranchNodes(
+        let local = makeBranchNodes(
+            references: snapshot.references.filter { $0.kind == "local" },
+            namespace: "local",
+            refPrefix: "refs/heads/"
+        )
+        let remote = makeBranchNodes(
             references: snapshot.references.filter { $0.kind == "remote" },
+            namespace: "remote",
+            refPrefix: "refs/remotes/",
             favoriteIDs: remoteBranchFavoriteIDs()
         )
         let tags = snapshot.references
@@ -2544,19 +2562,20 @@ final class MainWindowController: NSWindowController {
         renderedSessionID = sessionID
     }
 
-    private func makeRemoteBranchNodes(
+    private func makeBranchNodes(
         references: [ReferenceSummary],
-        favoriteIDs: Set<String>
+        namespace: String,
+        refPrefix: String,
+        favoriteIDs: Set<String> = []
     ) -> [SidebarNode] {
         let container = SidebarNode(
-            id: "remote-tree",
+            id: "\(namespace)-tree",
             title: "",
             kind: .folder
         )
         for reference in references {
-            let remotePrefix = "refs/remotes/"
-            let hierarchicalName = reference.fullName.hasPrefix(remotePrefix)
-                ? String(reference.fullName.dropFirst(remotePrefix.count))
+            let hierarchicalName = reference.fullName.hasPrefix(refPrefix)
+                ? String(reference.fullName.dropFirst(refPrefix.count))
                 : reference.name
             let components = hierarchicalName.split(separator: "/").map(String.init)
             guard let leafTitle = components.last else { continue }
@@ -2564,7 +2583,7 @@ final class MainWindowController: NSWindowController {
             var prefix: [String] = []
             for component in components.dropLast() {
                 prefix.append(component)
-                let folderID = "remote-folder:\(prefix.joined(separator: "/"))"
+                let folderID = "\(namespace)-folder:\(prefix.joined(separator: "/"))"
                 if let existing = parent.children.first(where: { $0.id == folderID }) {
                     parent = existing
                 } else {
@@ -2580,20 +2599,20 @@ final class MainWindowController: NSWindowController {
             parent.children.append(
                 SidebarNode(
                     id: reference.fullName,
-                    title: leafTitle,
+                    title: reference.isCurrent ? "✓ \(leafTitle)" : leafTitle,
                     kind: .branch,
                     reference: reference,
                     isFavorite: favoriteIDs.contains(reference.fullName)
                 )
             )
         }
-        sortRemoteBranchNodes(&container.children)
+        sortBranchNodes(&container.children)
         return container.children
     }
 
-    private func sortRemoteBranchNodes(_ nodes: inout [SidebarNode]) {
+    private func sortBranchNodes(_ nodes: inout [SidebarNode]) {
         for node in nodes {
-            sortRemoteBranchNodes(&node.children)
+            sortBranchNodes(&node.children)
         }
         nodes.sort(by: sidebarNodeSort)
     }
@@ -3793,7 +3812,7 @@ extension MainWindowController: NSTableViewDataSource, NSTableViewDelegate {
             value = commit.author
             cell.textField?.font = .systemFont(ofSize: 11.5)
         case "date":
-            value = formattedDate(commit.committerDate)
+            value = formattedCommitListDate(commit.committerDate)
             cell.textField?.font = .systemFont(ofSize: 11.5)
         case "hash":
             value = commit.shortOid
@@ -3806,12 +3825,17 @@ extension MainWindowController: NSTableViewDataSource, NSTableViewDelegate {
         }
         cell.textField?.stringValue = value
         cell.toolTip = [
+            identifier.rawValue == "date" ? fullCommitDate(commit.committerDate) : "",
             commit.summary,
             commit.decorations,
             upstreamStatusDescription(for: commit) ?? ""
         ]
             .filter { !$0.isEmpty }
             .joined(separator: "\n")
+        cell.textField?.setAccessibilityLabel(value)
+        cell.textField?.setAccessibilityHelp(
+            identifier.rawValue == "date" ? fullCommitDate(commit.committerDate) : nil
+        )
         return cell
     }
 
@@ -3898,6 +3922,38 @@ extension MainWindowController: NSTableViewDataSource, NSTableViewDelegate {
     private func formattedDate(_ value: String) -> String {
         guard let date = isoDateFormatter.date(from: value) else { return value }
         return displayDateFormatter.string(from: date)
+    }
+
+    private func formattedCommitListDate(_ value: String, now: Date = Date()) -> String {
+        guard let date = isoDateFormatter.date(from: value) else { return value }
+        let elapsed = now.timeIntervalSince(date)
+        if elapsed >= 0 && elapsed < 60 {
+            return localizer.text("table.date.justNow")
+        }
+        if elapsed >= 60 && elapsed < 3600 {
+            let minutes = Int(elapsed / 60)
+            return localizer.text(
+                minutes == 1 ? "table.date.minuteAgo" : "table.date.minutesAgo",
+                arguments: ["count": String(minutes)]
+            )
+        }
+        let calendar = Calendar.autoupdatingCurrent
+        let time = commitTimeFormatter.string(from: date)
+        if calendar.isDate(date, inSameDayAs: now) {
+            return localizer.text("table.date.today", arguments: ["time": time])
+        }
+        if let yesterday = calendar.date(byAdding: .day, value: -1, to: now),
+           calendar.isDate(date, inSameDayAs: yesterday) {
+            return localizer.text("table.date.yesterday", arguments: ["time": time])
+        }
+        return calendar.component(.year, from: date) == calendar.component(.year, from: now)
+            ? commitDayFormatter.string(from: date)
+            : commitYearFormatter.string(from: date)
+    }
+
+    private func fullCommitDate(_ value: String) -> String {
+        guard let date = isoDateFormatter.date(from: value) else { return value }
+        return fullCommitDateFormatter.string(from: date)
     }
 
     private func upstreamStatusDescription(for commit: CommitSummary) -> String? {
@@ -4052,7 +4108,7 @@ extension MainWindowController: NSOutlineViewDataSource, NSOutlineViewDelegate {
         }
         cell.textField?.setAccessibilityLabel(sidebarAccessibilityLabel(for: node))
         if let reference = node.reference, node.kind == .branch {
-            var lines = [localizer.text("sidebar.branchPreview.tooltip")]
+            var lines = [reference.name, localizer.text("sidebar.branchPreview.tooltip")]
             if let upstream = reference.upstream {
                 lines.append(
                     localizer.text("sidebar.upstream", arguments: ["upstream": upstream])
@@ -4147,7 +4203,10 @@ extension MainWindowController: NSOutlineViewDataSource, NSOutlineViewDelegate {
 
     private func sidebarAccessibilityLabel(for node: SidebarNode) -> String {
         let tracking = sidebarTracking(for: node)
-        var components = [node.title]
+        let fullTitle = node.reference.map { reference in
+            reference.isCurrent ? "✓ \(reference.name)" : reference.name
+        } ?? node.title
+        var components = [fullTitle]
         if node.isFavorite {
             components.append(localizer.text("sidebar.favorite.accessibility"))
         }

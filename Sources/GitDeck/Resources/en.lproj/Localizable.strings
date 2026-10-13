@@ -90,6 +90,11 @@
 "table.summary" = "Commit";
 "table.author" = "Author";
 "table.date" = "Commit time";
+"table.date.justNow" = "Just now";
+"table.date.minuteAgo" = "{count} minute ago";
+"table.date.minutesAgo" = "{count} minutes ago";
+"table.date.today" = "Today {time}";
+"table.date.yesterday" = "Yesterday {time}";
 "table.hash" = "Hash";
 "table.refs" = "Refs";
 "table.commit.ahead" = "Ahead of upstream";

@@ -90,6 +90,11 @@
 "table.summary" = "提交";
 "table.author" = "作者";
 "table.date" = "提交时间";
+"table.date.justNow" = "刚刚";
+"table.date.minuteAgo" = "{count} 分钟前";
+"table.date.minutesAgo" = "{count} 分钟前";
+"table.date.today" = "今天 {time}";
+"table.date.yesterday" = "昨天 {time}";
 "table.hash" = "Hash";
 "table.refs" = "引用";
 "table.commit.ahead" = "领先上游的提交";
