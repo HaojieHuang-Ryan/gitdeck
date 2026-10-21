@@ -2486,7 +2486,6 @@ fn preview_command(path: &str, request: &CommandRequest) -> Result<CommandPrevie
                 ],
             ));
             arguments = plan.arguments;
-            confirmation_count = 1;
         }
         "push" | "forcePushWithLease" => {
             let upstream = try_git(

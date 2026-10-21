@@ -224,7 +224,7 @@
 "command.setUpstream.title" = "设置上游分支…";
 "command.setUpstream.description" = "选择默认 Pull 和 Push 使用的远程跟踪分支。";
 "command.setUpstream.example" = "让本地 main 跟踪 origin/main。";
-"command.rebaseUpstream.title" = "Rebase 到上游分支…";
+"command.rebaseUpstream.title" = "Rebase 到上游分支";
 "command.rebaseUpstream.description" = "把 {branch} 移到 {upstream} 之上，在缺少的 {behind} 条上游提交之后重放 {ahead} 条本地提交。";
 "command.rebaseUpstream.example" = "从 origin/main 更新本地 main，并让本地提交继续位于最上方。";
 "command.push.title" = "推送到上游…";

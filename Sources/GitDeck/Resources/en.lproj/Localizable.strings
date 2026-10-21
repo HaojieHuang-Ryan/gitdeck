@@ -224,7 +224,7 @@
 "command.setUpstream.title" = "Set upstream…";
 "command.setUpstream.description" = "Choose the remote-tracking branch used by default pull and push.";
 "command.setUpstream.example" = "Make local main track origin/main.";
-"command.rebaseUpstream.title" = "Rebase onto upstream…";
+"command.rebaseUpstream.title" = "Rebase onto upstream";
 "command.rebaseUpstream.description" = "Move {branch} onto {upstream}, replaying its {ahead} local commits after the {behind} upstream commits it lacks.";
 "command.rebaseUpstream.example" = "Update local main from origin/main while keeping local commits on top.";
 "command.push.title" = "Push to upstream…";
