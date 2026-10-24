@@ -68,7 +68,9 @@
 "sidebar.upstream" = "上游：{upstream}";
 "sidebar.ahead" = "领先：{count}";
 "sidebar.behind" = "落后：{count}";
-"sidebar.branchPreview.tooltip" = "双击只预览此分支的提交记录；要签出分支，请右键并选择“切换到这个分支”。";
+"sidebar.branchPreview.tooltip" = "双击只预览此分支的提交记录；要签出分支，请右键并选择“切换到这个分支”。 选中此分支后按 Command+C 可复制完整分支名称。";
+"sidebar.copyBranchName" = "复制分支名称";
+"sidebar.copyBranchName.tooltip" = "复制完整分支名称到剪贴板。例如：{branch}";
 "sidebar.favorite.add" = "星标远程分支";
 "sidebar.favorite.remove" = "取消星标";
 "sidebar.favorite.tooltip" = "已星标远程分支";

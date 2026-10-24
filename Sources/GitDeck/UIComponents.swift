@@ -40,8 +40,22 @@ final class CommitTableRowView: NSTableRowView {
     }
 }
 
-final class ContextOutlineView: NSOutlineView {
+final class ContextOutlineView: NSOutlineView, NSMenuItemValidation {
     var contextMenuProvider: ((Int) -> NSMenu?)?
+    var copyTextProvider: (() -> String?)?
+
+    @objc func copy(_ sender: Any?) {
+        guard let text = copyTextProvider?() else { return }
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(text, forType: .string)
+    }
+
+    func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
+        if menuItem.action == #selector(copy(_:)) {
+            return copyTextProvider?() != nil
+        }
+        return true
+    }
 
     override func menu(for event: NSEvent) -> NSMenu? {
         let location = convert(event.locationInWindow, from: nil)

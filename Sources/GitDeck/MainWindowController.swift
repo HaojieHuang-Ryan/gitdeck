@@ -410,6 +410,12 @@ final class MainWindowController: NSWindowController {
         sidebarOutline.contextMenuProvider = { [weak self] row in
             self?.sidebarContextMenu(for: row)
         }
+        sidebarOutline.copyTextProvider = { [weak self] in
+            guard let self,
+                  let node = sidebarOutline.item(atRow: sidebarOutline.selectedRow) as? SidebarNode,
+                  node.kind == .branch else { return nil }
+            return node.reference?.name
+        }
 
         DispatchQueue.main.async {
             let minimumInspectorDividerPosition = splitView.bounds.minX
@@ -3176,9 +3182,10 @@ final class MainWindowController: NSWindowController {
             return nil
         }
 
+        let menu: NSMenu
         do {
             let commands = try core.availableCommands(path: root, context: context)
-            let menu = makeMenu(commands: commands) { descriptor in
+            menu = makeMenu(commands: commands) { descriptor in
                 MenuCommandPayload(
                     descriptor: descriptor,
                     context: context,
@@ -3208,11 +3215,30 @@ final class MainWindowController: NSWindowController {
                 }
                 menu.insertItem(favoriteItem, at: 0)
             }
-            return menu
         } catch {
             statusLabel.stringValue = errorText(error)
-            return nil
+            menu = NSMenu()
+            menu.autoenablesItems = false
         }
+        if let reference = node.reference, node.kind == .branch {
+            let copyItem = NSMenuItem(
+                title: localizer.text("sidebar.copyBranchName"),
+                action: #selector(ContextOutlineView.copy(_:)),
+                keyEquivalent: "c"
+            )
+            copyItem.target = sidebarOutline
+            copyItem.keyEquivalentModifierMask = .command
+            copyItem.image = NSImage(systemSymbolName: "doc.on.doc", accessibilityDescription: nil)
+            copyItem.toolTip = localizer.text(
+                "sidebar.copyBranchName.tooltip",
+                arguments: ["branch": reference.name]
+            )
+            if !menu.items.isEmpty {
+                menu.insertItem(.separator(), at: 0)
+            }
+            menu.insertItem(copyItem, at: 0)
+        }
+        return menu
     }
 
     private func makeMenu(

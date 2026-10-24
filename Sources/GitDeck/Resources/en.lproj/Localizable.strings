@@ -68,7 +68,9 @@
 "sidebar.upstream" = "Upstream: {upstream}";
 "sidebar.ahead" = "Ahead: {count}";
 "sidebar.behind" = "Behind: {count}";
-"sidebar.branchPreview.tooltip" = "Double-click to preview this branch's commits only. To check it out, right-click and choose “Switch to branch”.";
+"sidebar.branchPreview.tooltip" = "Double-click to preview this branch's commits only. To check it out, right-click and choose “Switch to branch”. Select this branch and press Command+C to copy its full name.";
+"sidebar.copyBranchName" = "Copy Branch Name";
+"sidebar.copyBranchName.tooltip" = "Copy the full branch name to the clipboard. Example: {branch}";
 "sidebar.favorite.add" = "Star Remote Branch";
 "sidebar.favorite.remove" = "Remove Star";
 "sidebar.favorite.tooltip" = "Starred remote branch";

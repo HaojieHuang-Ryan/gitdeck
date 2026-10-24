@@ -77,6 +77,8 @@
   - 按住 Command 可切换选择多条提交，按住 Shift 可连续选择一段提交
   - 将从 HEAD 开始、沿第一父提交连续的多条所选提交压缩为一条
 - 分支右键：
+  - 复制完整分支名称（保留 `/` 前缀；远程分支保留 `origin/` 等远程名）；侧栏选中分支后
+    也可按 Command+C 复制，例如 `codex/pool-account-oauth-status`
   - Switch
   - 创建 Worktree
   - 设置 upstream
