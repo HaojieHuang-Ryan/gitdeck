@@ -373,3 +373,14 @@
 "error.branchConfigCleanup" = "分支 {name} 已删除，但其本地配置清理失败。恢复引用：{recovery}";
 "error.localFilesUnreadable" = "Git 未能检查全部本地文件，请核对 Worktree 的读取权限后再删除。";
 "error.rebaseCleanupAfterSuccess" = "分支 {branch} 已更新。请检查保留的临时 Worktree：{path}。原提交恢复引用：{recovery}。";
+
+"error.squashOriginalHead" = "压缩失败。HEAD 与暂存内容均已核对，与原提交一致。恢复引用：{recovery}。";
+"error.squashPreserved" = "压缩已停止。请先检查当前 HEAD、暂存内容和工作区，再决定如何继续。原提交恢复引用：{recovery}。";
+"diagnostic.gitExit" = "Git 退出码：{code}。";
+"diagnostic.signing" = "Git 报告签名失败，请检查签名密钥或签名代理。";
+"diagnostic.authentication" = "Git 报告认证失败，请检查远端访问权限。";
+"diagnostic.conflict" = "Git 报告存在冲突。";
+"diagnostic.remoteChanged" = "Git 拒绝更新，请获取并核对远端分支。";
+"diagnostic.hook" = "Git hook 拒绝了本次操作。";
+"diagnostic.missingField" = "核心返回的数据缺少字段 {field}。";
+"diagnostic.invalidField" = "核心返回的数据在 {field} 处格式有误。";

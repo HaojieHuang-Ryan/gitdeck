@@ -107,7 +107,7 @@ final class RustCore {
         } catch let failure as CoreFailure {
             throw failure
         } catch {
-            throw CoreFailure(key: "error.invalidJson", arguments: [:], details: error.localizedDescription)
+            throw CoreFailure(key: "error.invalidJson", arguments: [:], details: "")
         }
     }
 
@@ -137,15 +137,41 @@ final class RustCore {
                     details: error.details
                 )
             }
-            throw CoreFailure(key: "error.emptyResponse", arguments: [:], details: json)
+            throw CoreFailure(key: "error.emptyResponse", arguments: [:], details: "")
         } catch let failure as CoreFailure {
             throw failure
+        } catch let error as DecodingError {
+            throw decodingFailure(error)
         } catch {
-            throw CoreFailure(
-                key: "error.invalidJson",
-                arguments: [:],
-                details: "\(error.localizedDescription)\n\(json)"
-            )
+            throw CoreFailure(key: "error.invalidJson", arguments: [:], details: "")
         }
+    }
+
+    private func decodingFailure(_ error: DecodingError) -> CoreFailure {
+        let path: [CodingKey]
+        let key: String
+        switch error {
+        case let .keyNotFound(field, context):
+            path = context.codingPath + [field]
+            key = "diagnostic.missingField"
+        case let .typeMismatch(_, context), let .valueNotFound(_, context):
+            path = context.codingPath
+            key = "diagnostic.invalidField"
+        case let .dataCorrupted(context):
+            path = context.codingPath
+            key = "diagnostic.invalidField"
+        @unknown default:
+            return CoreFailure(key: "error.invalidJson", arguments: [:], details: "")
+        }
+
+        // Dictionary keys beneath arguments can come from the payload. Report
+        // only the enclosing schema field and never include the response body.
+        var field = "$"
+        for component in path.prefix(12) {
+            if let index = component.intValue { field += "[\(index)]" }
+            else { field += "." + String(component.stringValue.prefix(48)) }
+            if component.stringValue == "arguments" { break }
+        }
+        return CoreFailure(key: key, arguments: ["field": field], details: "")
     }
 }

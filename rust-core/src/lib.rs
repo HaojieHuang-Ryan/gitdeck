@@ -48,6 +48,12 @@ impl CoreError {
         self
     }
 
+    fn context(mut self, key: &str) -> Self {
+        self.arguments.insert("reasonKey".into(), self.key);
+        self.key = key.into();
+        self
+    }
+
     fn details(mut self, details: impl Into<String>) -> Self {
         self.details = details.into();
         self
@@ -62,7 +68,7 @@ impl From<std::io::Error> for CoreError {
 
 impl From<serde_json::Error> for CoreError {
     fn from(error: serde_json::Error) -> Self {
-        CoreError::new("error.invalidJson").details(error.to_string())
+        CoreError::new("error.invalidJson").details(format!("{}:{}", error.line(), error.column()))
     }
 }
 
@@ -272,7 +278,6 @@ struct CommandPreview {
 struct OperationResult {
     summary_key: String,
     arguments: BTreeMap<String, String>,
-    details: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     recovery_ref: Option<String>,
 }
@@ -300,8 +305,9 @@ struct SquashSelection {
 
 #[derive(Serialize)]
 struct SquashPlan {
+    branch: Option<String>,
+    intermediate: String,
     arguments: BTreeMap<String, String>,
-    reset_args: Vec<String>,
     commit_args: Vec<String>,
     head_oid: String,
     published: bool,
@@ -389,17 +395,14 @@ fn api_json<T: Serialize>(result: Result<T, CoreError>) -> *mut c_char {
             data: None,
             error: Some(ApiError {
                 key: error.key,
-                arguments: error.arguments,
-                details: error.details,
+                arguments: display_arguments(error.arguments),
+                details: display_value(&error.details),
             }),
         },
     };
 
-    let json = serde_json::to_string(&response).unwrap_or_else(|error| {
-        format!(
-            r#"{{"ok":false,"error":{{"key":"error.serialization","arguments":{{}},"details":{}}}}}"#,
-            serde_json::to_string(&error.to_string()).unwrap_or_else(|_| "\"unknown\"".to_string())
-        )
+    let json = serde_json::to_string(&response).unwrap_or_else(|_| {
+        r#"{"ok":false,"error":{"key":"error.serialization","arguments":{},"details":""}}"#.into()
     });
     CString::new(json)
         .expect("serialized JSON must not contain NUL")
@@ -454,22 +457,52 @@ fn run_git(root: &Path, args: &[String]) -> Result<GitOutput, CoreError> {
 }
 
 fn run_git_output(root: &Path, args: &[String]) -> Result<Output, CoreError> {
-    check_git_output(root, args, git_command(root, args).output()?)
+    check_git_output(args, git_command(root, args).output()?)
 }
 
-fn check_git_output(root: &Path, args: &[String], output: Output) -> Result<Output, CoreError> {
+fn check_git_output(args: &[String], output: Output) -> Result<Output, CoreError> {
     if output.status.success() {
         return Ok(output);
     }
-    let text = output_text(&output);
-    let details = if text.stderr.trim().is_empty() {
-        text.stdout
-    } else {
-        text.stderr
+    // Git, hooks and remote helpers can print arbitrary credentials or user
+    // data, even on success. Only return facts derived from the process here.
+    let mut positional = args.iter();
+    let command = loop {
+        match positional.next().map(String::as_str) {
+            Some("-c") => {
+                positional.next();
+            }
+            Some(name) if name.bytes().all(|c| c.is_ascii_lowercase() || c == b'-') => {
+                break format!("git {name}");
+            }
+            _ => break "git".into(),
+        }
     };
-    Err(CoreError::new("error.gitFailed")
-        .argument("command", display_git_command(root, args))
-        .details(details.trim()))
+    let mut error = CoreError::new("error.gitFailed").argument("command", command);
+    if let Some(code) = output.status.code() {
+        error = error.argument("gitExitCode", code.to_string());
+    }
+    let stderr = String::from_utf8_lossy(&output.stderr[..output.stderr.len().min(8192)])
+        .to_ascii_lowercase();
+    let cause = if stderr.contains("failed to sign") || stderr.contains("gpg failed") {
+        Some("diagnostic.signing")
+    } else if stderr.contains("authentication failed")
+        || stderr.contains("permission denied (publickey")
+    {
+        Some("diagnostic.authentication")
+    } else if stderr.contains("conflict") {
+        Some("diagnostic.conflict")
+    } else if stderr.contains("stale info") || stderr.contains("non-fast-forward") {
+        Some("diagnostic.remoteChanged")
+    } else if stderr.contains("hook declined") || stderr.contains("hook failed") {
+        Some("diagnostic.hook")
+    } else {
+        None
+    };
+    if let Some(key) = cause {
+        error = error.argument("gitCauseKey", key);
+    }
+    Err(error)
 }
 
 fn git_path_output(root: &Path, args: &[String]) -> Result<String, CoreError> {
@@ -513,11 +546,7 @@ fn discover_repository(path: &str) -> Result<RepositoryInfo, CoreError> {
         &candidate,
         &["rev-parse".to_string(), "--show-toplevel".to_string()],
     )
-    .map_err(|error| {
-        CoreError::new("error.notRepository")
-            .argument("path", path)
-            .details(error.details)
-    })?;
+    .map_err(|error| error.context("error.notRepository").argument("path", path))?;
     if root.ends_with('\n') {
         root.pop();
     }
@@ -569,14 +598,7 @@ fn read_git_config_value(
         return Ok(None);
     }
 
-    let details = if text.stderr.trim().is_empty() {
-        text.stdout
-    } else {
-        text.stderr
-    };
-    Err(CoreError::new("error.gitFailed")
-        .argument("command", display_git_command(root, &args))
-        .details(details.trim().to_string()))
+    check_git_output(&args, output).map(|_| None)
 }
 
 fn git_identity(query: &GitIdentityQuery) -> Result<GitIdentity, CoreError> {
@@ -746,9 +768,9 @@ fn commit_history(
         &["rev-parse".to_string(), "--verify".to_string(), object],
     )
     .map_err(|error| {
-        CoreError::new("error.invalidRevision")
+        error
+            .context("error.invalidRevision")
             .argument("revision", revision)
-            .details(error.details)
     })?
     .stdout
     .trim()
@@ -1265,9 +1287,9 @@ fn commit_changes(path: &str, oid: &str) -> Result<CommitChanges, CoreError> {
             file.previous_path.clone().unwrap_or_default(),
             file.path.clone(),
         );
-        let (additions, deletions) = file_counts.remove(&key).ok_or_else(|| {
-            invalid_commit_detail(oid, &format!("missing numstat for {}", file.path))
-        })?;
+        let (additions, deletions) = file_counts
+            .remove(&key)
+            .ok_or_else(|| invalid_commit_detail(oid, "missing numstat for a changed file"))?;
         file.additions = additions;
         file.deletions = deletions;
     }
@@ -1437,6 +1459,7 @@ fn squash_plan(root: &Path, request: &CommandRequest) -> Result<SquashPlan, Core
         .as_deref()
         .ok_or_else(|| CoreError::new("error.missingArgument").argument("name", "oids"))?;
     let message = required(request.message.as_deref(), "message")?;
+    ensure_idle_worktree(root)?;
     let selection = inspect_squash_selection(root, oids)?;
     if let Some(issue) = selection.issue {
         return Err(CoreError::new(issue.error_key()));
@@ -1448,8 +1471,6 @@ fn squash_plan(root: &Path, request: &CommandRequest) -> Result<SquashPlan, Core
     arguments.insert("count".to_string(), selection.oids.len().to_string());
     arguments.insert("first".to_string(), short_oid(&head_oid));
     arguments.insert("last".to_string(), short_oid(&oldest_oid));
-    arguments.insert("message".to_string(), message.to_string());
-    let reset_args = vec!["reset".to_string(), "--soft".to_string(), oldest_oid];
     let commit_args = vec![
         "commit".to_string(),
         "--amend".to_string(),
@@ -1461,11 +1482,113 @@ fn squash_plan(root: &Path, request: &CommandRequest) -> Result<SquashPlan, Core
 
     Ok(SquashPlan {
         arguments,
-        reset_args,
+        intermediate: oldest_oid,
+        branch: head_branch(root)?,
         commit_args,
         head_oid,
         published,
     })
+}
+
+fn head_branch(root: &Path) -> Result<Option<String>, CoreError> {
+    let args = ["symbolic-ref".into(), "--quiet".into(), "HEAD".into()];
+    let output = git_command(root, &args).output()?;
+    if output.status.code() == Some(1) {
+        return Ok(None);
+    }
+    let output = check_git_output(&args, output)?;
+    let name = String::from_utf8(output.stdout).map_err(|_| CoreError::new("error.invalidUtf8"))?;
+    Ok(Some(name.trim_end().to_owned()))
+}
+
+impl SquashPlan {
+    fn check_contents(&self, root: &Path) -> Result<(), CoreError> {
+        ensure_idle_worktree(root)?;
+        if head_branch(root)? != self.branch
+            || !git_succeeds(
+                root,
+                &[
+                    "diff-index".into(),
+                    "--cached".into(),
+                    "--quiet".into(),
+                    "--no-ext-diff".into(),
+                    "--ignore-submodules=none".into(),
+                    self.head_oid.clone(),
+                    "--".into(),
+                ],
+            )
+            || !git_succeeds(
+                root,
+                &[
+                    "diff-files".into(),
+                    "--quiet".into(),
+                    "--no-ext-diff".into(),
+                    "--ignore-submodules=none".into(),
+                    "--".into(),
+                ],
+            )
+        {
+            return Err(CoreError::new("error.commandStateChanged"));
+        }
+        Ok(())
+    }
+
+    fn check_head(&self, root: &Path, expected: &str) -> Result<(), CoreError> {
+        self.check_contents(root)?;
+        if resolve_ref_oid(root, "HEAD")? != expected {
+            return Err(CoreError::new("error.commandStateChanged"));
+        }
+        Ok(())
+    }
+
+    fn execute(&self, root: &Path, backup: &str) -> Result<(), CoreError> {
+        let failure = |cause: CoreError, key: &str| cause.context(key).argument("recovery", backup);
+        if let Err(cause) = update_head_checked(
+            root,
+            &self.head_oid,
+            &self.intermediate,
+            HeadUpdate::SquashStart,
+            || self.check_contents(root),
+        ) {
+            let key = if self.check_head(root, &self.head_oid).is_ok() {
+                "error.squashOriginalHead"
+            } else {
+                "error.squashPreserved"
+            };
+            return Err(failure(cause, key));
+        }
+        self.check_head(root, &self.intermediate)
+            .map_err(|e| failure(e, "error.squashPreserved"))?;
+        run_git_output(root, &self.commit_args)
+            .map(|_| ())
+            .map_err(|cause| {
+                // The ref transaction preserved the index and working files. Only
+                // move HEAD back while the expected ref and content still match.
+                let restored = update_head_checked(
+                    root,
+                    &self.intermediate,
+                    &self.head_oid,
+                    HeadUpdate::SquashRollback,
+                    || {
+                        self.check_contents(root)?;
+                        if resolve_ref_oid(root, "ORIG_HEAD")? != self.head_oid {
+                            return Err(CoreError::new("error.commandStateChanged"));
+                        }
+                        Ok(())
+                    },
+                )
+                .is_ok()
+                    && self.check_head(root, &self.head_oid).is_ok();
+                failure(
+                    cause,
+                    if restored {
+                        "error.squashOriginalHead"
+                    } else {
+                        "error.squashPreserved"
+                    },
+                )
+            })
+    }
 }
 
 fn resolve_ref_oid(root: &Path, reference: &str) -> Result<String, CoreError> {
@@ -1514,7 +1637,7 @@ fn local_file_issue(root: &Path) -> Result<Option<CoreError>, CoreError> {
         ],
     )?;
     if !output.stderr.trim().is_empty() {
-        return Err(CoreError::new("error.localFilesUnreadable").details(output.stderr));
+        return Err(CoreError::new("error.localFilesUnreadable"));
     }
     let mut paths = output.stdout.split_terminator('\0');
     let examples: Vec<_> = paths.by_ref().take(3).collect();
@@ -1821,27 +1944,83 @@ fn install_rebased_head(
         )?;
         return Ok(());
     };
-    let mut child = git_command(
+    update_head_checked(
         worktree,
-        &[
+        &plan.head_oid,
+        new_oid,
+        HeadUpdate::Rebase,
+        || {
+            if run_git(worktree, &["symbolic-ref".into(), "HEAD".into()])?
+                .stdout
+                .trim_end()
+                != plan.full_branch_name
+            {
+                return Err(CoreError::new("error.commandStateChanged"));
+            }
+            ensure_idle_worktree(worktree)?;
+            if !is_clean_for_rebase(worktree) {
+                return Err(CoreError::new("error.cleanWorktreeRequired"));
+            }
+            run_git(
+                worktree,
+                &[
+                    "read-tree".into(),
+                    "-u".into(),
+                    "-m".into(),
+                    plan.head_oid.clone(),
+                    new_oid.into(),
+                ],
+            )?;
+            Ok(())
+        },
+    )
+}
+
+#[derive(Clone, Copy)]
+enum HeadUpdate {
+    Rebase,
+    SquashStart,
+    SquashRollback,
+}
+
+impl HeadUpdate {
+    fn args(self) -> Vec<String> {
+        let label = match self {
+            Self::Rebase => "GitDeck rebase",
+            Self::SquashStart => "GitDeck squash",
+            Self::SquashRollback => "GitDeck squash rollback",
+        };
+        vec![
             "update-ref".into(),
             "-m".into(),
-            "GitDeck rebase".into(),
+            label.into(),
             "--stdin".into(),
-        ],
-    )
-    .stdin(Stdio::piped())
-    .stdout(Stdio::piped())
-    .stderr(Stdio::null())
-    .spawn()?;
+        ]
+    }
+}
+
+// Git locks HEAD and its referent at the expected OID during prepare. Dropping
+// the pipe before commit aborts the transaction if any remaining check fails.
+fn update_head_checked(
+    worktree: &Path,
+    old_oid: &str,
+    new_oid: &str,
+    update: HeadUpdate,
+    check: impl FnOnce() -> Result<(), CoreError>,
+) -> Result<(), CoreError> {
+    let mut child = git_command(worktree, &update.args())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()?;
     let mut input = child.stdin.take().expect("piped stdin");
     let mut output = BufReader::new(child.stdout.take().expect("piped stdout"));
     let result = (|| {
-        writeln!(
-            input,
-            "start\nupdate HEAD {new_oid} {}\nprepare",
-            plan.head_oid
-        )?;
+        writeln!(input, "start\nupdate HEAD {new_oid} {old_oid}")?;
+        if matches!(update, HeadUpdate::SquashStart) {
+            writeln!(input, "update ORIG_HEAD {old_oid}")?;
+        }
+        writeln!(input, "prepare")?;
         for expected in ["start: ok", "prepare: ok"] {
             let mut reply = String::new();
             output.read_line(&mut reply)?;
@@ -1849,27 +2028,7 @@ fn install_rebased_head(
                 return Err(CoreError::new("error.commandStateChanged"));
             }
         }
-        if run_git(worktree, &["symbolic-ref".into(), "HEAD".into()])?
-            .stdout
-            .trim_end()
-            != plan.full_branch_name
-        {
-            return Err(CoreError::new("error.commandStateChanged"));
-        }
-        ensure_idle_worktree(worktree)?;
-        if !is_clean_for_rebase(worktree) {
-            return Err(CoreError::new("error.cleanWorktreeRequired"));
-        }
-        run_git(
-            worktree,
-            &[
-                "read-tree".into(),
-                "-u".into(),
-                "-m".into(),
-                plan.head_oid.clone(),
-                new_oid.into(),
-            ],
-        )?;
+        check()?;
         writeln!(input, "commit")?;
         Ok(())
     })();
@@ -1877,7 +2036,10 @@ fn install_rebased_head(
     let status = child.wait()?;
     result?;
     if !status.success() {
-        return Err(CoreError::new("error.rebaseInstallIncomplete"));
+        return Err(CoreError::new(match update {
+            HeadUpdate::Rebase => "error.rebaseInstallIncomplete",
+            _ => "error.commandStateChanged",
+        }));
     }
     Ok(())
 }
@@ -1927,12 +2089,12 @@ fn replay_settings(source: &Path) -> Result<Vec<String>, CoreError> {
 fn execute_rebase_upstream_plan(
     root: &Path,
     plan: &RebaseUpstreamPlan,
-) -> Result<(GitOutput, String), CoreError> {
+) -> Result<String, CoreError> {
     check_rebase_target(root, plan)?;
     let settings = replay_settings(plan.worktree_path.as_deref().unwrap_or(root))?;
-    let replay_git = |cwd: &Path, args: &[String]| -> Result<GitOutput, CoreError> {
+    let replay_git = |cwd: &Path, args: &[String]| -> Result<(), CoreError> {
         let output = git_command(cwd, &settings).args(args).output()?;
-        check_git_output(cwd, args, output).map(|output| output_text(&output))
+        check_git_output(args, output).map(|_| ())
     };
     let recovery = create_recovery_ref(root, &plan.head_oid)?;
     let temp = temporary_worktree().map_err(|mut error| {
@@ -1941,13 +2103,10 @@ fn execute_rebase_upstream_plan(
     })?;
     let path = temp.to_string_lossy().into_owned();
     let preserve = |error: CoreError| {
-        let mut failure = CoreError::new("error.rebasePreserved");
-        failure.arguments = error.arguments;
-        failure
-            .argument("reasonKey", error.key)
+        error
+            .context("error.rebasePreserved")
             .argument("path", &path)
             .argument("recovery", &recovery)
-            .details(error.details)
     };
     replay_git(
         root,
@@ -1980,41 +2139,37 @@ fn execute_rebase_upstream_plan(
         )?;
         Ok(())
     };
-    let output = match replay_git(&temp, &rebase_args(&plan.upstream_oid)) {
-        Ok(output) => output,
-        Err(error) => {
-            // A detached sandbox owns the conflict. Preserve it on ambiguity,
-            // including hook-created files or edits to Git's conflict result.
-            let state = git_dir(&temp).map_err(preserve)?.join("rebase-merge");
-            let matches = |file: &str, expected: &str| {
-                std::fs::read_to_string(state.join(file))
-                    .is_ok_and(|text| text.trim_end() == expected)
-            };
-            if matches("orig-head", &plan.head_oid)
-                && matches("onto", &plan.upstream_oid)
-                && matches("head-name", "detached HEAD")
-                && local_file_issue(&temp).map_err(preserve)?.is_none()
-                && git_succeeds(
-                    &temp,
-                    &[
-                        "diff".into(),
-                        "--quiet".into(),
-                        "AUTO_MERGE".into(),
-                        "--".into(),
-                    ],
-                )
-                && !git_succeeds(&temp, &["symbolic-ref".into(), "-q".into(), "HEAD".into()])
-            {
-                replay_git(&temp, &["rebase".into(), "--abort".into()]).map_err(preserve)?;
-            }
-            cleanup().map_err(preserve)?;
-            return Err(CoreError::new("error.rebaseRolledBack")
-                .argument("branch", &plan.branch)
-                .argument("upstream", &plan.upstream)
-                .argument("recovery", &recovery)
-                .details(error.details));
+    if let Err(error) = replay_git(&temp, &rebase_args(&plan.upstream_oid)) {
+        // A detached sandbox owns the conflict. Preserve it on ambiguity,
+        // including hook-created files or edits to Git's conflict result.
+        let state = git_dir(&temp).map_err(preserve)?.join("rebase-merge");
+        let matches = |file: &str, expected: &str| {
+            std::fs::read_to_string(state.join(file)).is_ok_and(|text| text.trim_end() == expected)
+        };
+        if matches("orig-head", &plan.head_oid)
+            && matches("onto", &plan.upstream_oid)
+            && matches("head-name", "detached HEAD")
+            && local_file_issue(&temp).map_err(preserve)?.is_none()
+            && git_succeeds(
+                &temp,
+                &[
+                    "diff".into(),
+                    "--quiet".into(),
+                    "AUTO_MERGE".into(),
+                    "--".into(),
+                ],
+            )
+            && !git_succeeds(&temp, &["symbolic-ref".into(), "-q".into(), "HEAD".into()])
+        {
+            replay_git(&temp, &["rebase".into(), "--abort".into()]).map_err(preserve)?;
         }
-    };
+        cleanup().map_err(preserve)?;
+        return Err(error
+            .context("error.rebaseRolledBack")
+            .argument("branch", &plan.branch)
+            .argument("upstream", &plan.upstream)
+            .argument("recovery", &recovery));
+    }
     ensure_idle_worktree(&temp).map_err(preserve)?;
     if !is_clean_for_rebase(&temp)
         || git_succeeds(&temp, &["symbolic-ref".into(), "-q".into(), "HEAD".into()])
@@ -2028,7 +2183,7 @@ fn execute_rebase_upstream_plan(
         failure.key = "error.rebaseCleanupAfterSuccess".into();
         failure.argument("branch", &plan.branch)
     })?;
-    Ok((output, recovery))
+    Ok(recovery)
 }
 
 fn remote_upstream(root: &Path, full_branch_name: &str) -> Result<RemoteUpstream, CoreError> {
@@ -2567,7 +2722,7 @@ fn available_commands(
                 deletion_issue.as_ref().map(|issue| issue.key.as_str()),
             );
             if let Some(issue) = deletion_issue {
-                deletion.disabled_reason_arguments = issue.arguments;
+                deletion.disabled_reason_arguments = display_arguments(issue.arguments);
             }
             commands.push(deletion);
         }
@@ -2884,7 +3039,13 @@ fn prepare_command(root: &Path, request: &CommandRequest) -> Result<PreparedComm
         }
         "squashSelected" => {
             let plan = squash_plan(root, request)?;
-            command_lines.push(display_git_command(root, &plan.reset_args));
+            command_lines.push(format!(
+                "{}\n  update HEAD {} {}\n  update ORIG_HEAD {}",
+                display_git_command(root, &HeadUpdate::SquashStart.args()),
+                plan.intermediate,
+                plan.head_oid,
+                plan.head_oid
+            ));
             command_lines.push(display_git_command(root, &plan.commit_args));
             if plan.published {
                 warnings.push(localized_message("warning.publishedRewrite", []));
@@ -2938,9 +3099,15 @@ fn prepare_command(root: &Path, request: &CommandRequest) -> Result<PreparedComm
             example_key: metadata.example_key,
             risk: metadata.risk,
             confirmation_count,
-            arguments,
+            arguments: display_arguments(arguments),
             command_lines,
-            warnings,
+            warnings: warnings
+                .into_iter()
+                .map(|mut warning| {
+                    warning.arguments = display_arguments(warning.arguments);
+                    warning
+                })
+                .collect(),
         },
     })
 }
@@ -2955,15 +3122,15 @@ fn execute_command(approval_json: &str) -> Result<OperationResult, CoreError> {
     let arguments = prepared.preview.arguments;
     let mut recovery_ref = None;
     let mut summary_key = format!("result.{}", approval.request.command);
-    let output = match prepared.action {
-        CommandAction::Git(args) => run_git(root, &args)?,
+    match prepared.action {
+        CommandAction::Git(args) => {
+            run_git(root, &args)?;
+        }
         CommandAction::Rebase(plan) => {
-            let (output, backup) = execute_rebase_upstream_plan(root, &plan)?;
-            recovery_ref = Some(backup);
-            output
+            recovery_ref = Some(execute_rebase_upstream_plan(root, &plan)?);
         }
         CommandAction::FetchRebase(initial) => {
-            let fetch_output = run_git(root, &initial.fetch_args)?;
+            run_git(root, &initial.fetch_args)?;
             let refreshed = fetch_rebase_upstream_plan(root)?;
             if refreshed.branch != initial.branch
                 || refreshed.upstream != initial.upstream
@@ -2977,7 +3144,6 @@ fn execute_command(approval_json: &str) -> Result<OperationResult, CoreError> {
             }
             if refreshed.behind == 0 {
                 summary_key = "result.fetchRebaseUpstreamUpToDate".into();
-                fetch_output
             } else {
                 let plan = rebase_upstream_plan(root, &initial.branch, Some(root))?;
                 if plan.head_oid != initial.head_oid
@@ -2986,29 +3152,21 @@ fn execute_command(approval_json: &str) -> Result<OperationResult, CoreError> {
                 {
                     return Err(CoreError::new("error.commandStateChanged"));
                 }
-                let (output, backup) = execute_rebase_upstream_plan(root, &plan)?;
-                recovery_ref = Some(backup);
-                output
+                recovery_ref = Some(execute_rebase_upstream_plan(root, &plan)?);
             }
         }
         CommandAction::Rewrite { args, head } => {
             let backup = create_recovery_ref(root, &head)?;
-            let output = run_git(root, &args).map_err(|mut err| {
+            run_git(root, &args).map_err(|mut err| {
                 err.details.push_str(&format!("\n{backup}"));
                 err
             })?;
             recovery_ref = Some(backup);
-            output
         }
         CommandAction::Squash(plan) => {
             let backup = create_recovery_ref(root, &plan.head_oid)?;
-            run_git(root, &plan.reset_args)?;
-            let output = run_git(root, &plan.commit_args).map_err(|mut err| {
-                err.details.push_str(&format!("\n{backup}"));
-                err
-            })?;
+            plan.execute(root, &backup)?;
             recovery_ref = Some(backup);
-            output
         }
         CommandAction::Delete(plan) => {
             let backup = create_recovery_ref(root, &plan.recovery_oid)?;
@@ -3016,33 +3174,25 @@ fn execute_command(approval_json: &str) -> Result<OperationResult, CoreError> {
             if checked.preview.approval != approval_json {
                 return Err(CoreError::new("error.commandStateChanged"));
             }
-            let output = run_git(root, &plan.command_args).map_err(|mut err| {
+            run_git(root, &plan.command_args).map_err(|mut err| {
                 err.details.push_str(&format!("\n{backup}"));
                 err
             })?;
             if approval.request.command == "deleteLocalBranch" {
                 remove_deleted_branch_config(root, &plan.arguments["name"]).map_err(|error| {
-                    CoreError::new("error.branchConfigCleanup")
+                    error
+                        .context("error.branchConfigCleanup")
                         .argument("name", &plan.arguments["name"])
                         .argument("recovery", &backup)
-                        .details(error.details)
                 })?;
             }
             recovery_ref = Some(backup);
-            output
         }
     };
-
-    let details = [output.stdout.trim(), output.stderr.trim()]
-        .into_iter()
-        .filter(|value| !value.is_empty())
-        .collect::<Vec<_>>()
-        .join("\n");
 
     Ok(OperationResult {
         summary_key,
         arguments,
-        details,
         recovery_ref,
     })
 }
@@ -3197,14 +3347,65 @@ fn shell_quote(value: &str) -> String {
     }
 }
 
+fn bounded_text(value: &str, limit: usize) -> String {
+    let mut chars = value.chars();
+    let mut text: String = chars.by_ref().take(limit).collect();
+    if chars.next().is_some() {
+        text.push('…');
+    }
+    text
+}
+
+fn display_value(value: &str) -> String {
+    // Omit the entire field when it contains a URL or credential marker.
+    // Quoting or truncating just the password can expose tokens in a query or path.
+    let lower = value.to_ascii_lowercase();
+    if [
+        "://",
+        "authorization:",
+        "bearer ",
+        "basic ",
+        "password=",
+        "token=",
+        "api_key=",
+        "access_token",
+        "private-token:",
+        "github_pat_",
+        "ghp_",
+        "-----begin ",
+    ]
+    .iter()
+    .any(|marker| lower.contains(marker))
+    {
+        return "…".into();
+    }
+    bounded_text(value, 256).replace(|c: char| c.is_control() && c != '\n', " ")
+}
+
+fn display_arguments(mut arguments: BTreeMap<String, String>) -> BTreeMap<String, String> {
+    for value in arguments.values_mut() {
+        *value = display_value(value);
+    }
+    arguments
+}
+
 fn display_git_command(root: &Path, args: &[String]) -> String {
     let mut parts = vec![
         "git".to_string(),
         "-C".to_string(),
-        shell_quote(&root.to_string_lossy()),
+        shell_quote(&display_value(&root.to_string_lossy())),
     ];
-    parts.extend(args.iter().map(|argument| shell_quote(argument)));
-    parts.join(" ")
+    for (index, argument) in args.iter().enumerate() {
+        if args.first().is_some_and(|command| command == "commit")
+            && index > 0
+            && args[index - 1] == "-m"
+        {
+            parts.push("…".into());
+        } else {
+            parts.push(shell_quote(&display_value(argument)));
+        }
+    }
+    bounded_text(&parts.join(" "), 1024)
 }
 
 #[unsafe(no_mangle)]

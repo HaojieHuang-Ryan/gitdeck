@@ -236,6 +236,5 @@ struct CommandPreview: Decodable {
 struct OperationResult: Decodable {
     let summaryKey: String
     let arguments: [String: String]
-    let details: String
     let recoveryRef: String?
 }

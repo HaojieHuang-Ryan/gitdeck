@@ -3623,10 +3623,6 @@ final class MainWindowController: NSWindowController {
         let summary = localizer.text(result.summaryKey, arguments: result.arguments)
         statusLabel.stringValue = summary
         var details = [summary]
-        if !result.details.isEmpty {
-            details.append("")
-            details.append(result.details)
-        }
         if let recoveryRef = result.recoveryRef {
             details.append("")
             details.append(
@@ -3656,6 +3652,12 @@ final class MainWindowController: NSWindowController {
         var message = localizer.text(failure.key, arguments: failure.arguments)
         if let reason = failure.arguments["reasonKey"] {
             message += "\n" + localizer.text(reason, arguments: failure.arguments)
+        }
+        if let code = failure.arguments["gitExitCode"] {
+            message += "\n" + localizer.text("diagnostic.gitExit", arguments: ["code": code])
+        }
+        if let cause = failure.arguments["gitCauseKey"] {
+            message += "\n" + localizer.text(cause)
         }
         return failure.details.isEmpty ? message : "\(message)\n\n\(failure.details)"
     }

@@ -373,3 +373,14 @@
 "error.branchConfigCleanup" = "Branch {name} was deleted, but its local settings could not be removed. Recovery ref: {recovery}";
 "error.localFilesUnreadable" = "Git could not inspect all local files. Check the worktree permissions before deleting it.";
 "error.rebaseCleanupAfterSuccess" = "Branch {branch} was updated. Inspect the retained worktree at {path}. Original commit: {recovery}.";
+
+"error.squashOriginalHead" = "Squash failed. HEAD and the staged files match the original commit. Recovery ref: {recovery}.";
+"error.squashPreserved" = "Squash stopped. Inspect HEAD, staged changes and the working tree before retrying. Original commit: {recovery}.";
+"diagnostic.gitExit" = "Git exit code: {code}.";
+"diagnostic.signing" = "Git reported a signing failure. Check the signing key or agent.";
+"diagnostic.authentication" = "Git reported an authentication failure. Check access to the remote.";
+"diagnostic.conflict" = "Git reported a conflict.";
+"diagnostic.remoteChanged" = "Git rejected the update. Fetch and review the remote branch.";
+"diagnostic.hook" = "A Git hook rejected the operation.";
+"diagnostic.missingField" = "The core response is missing field {field}.";
+"diagnostic.invalidField" = "The core response has an invalid value at {field}.";
