@@ -37,6 +37,50 @@ enum AppLaunchOptions {
     }
 }
 
+struct SavedRepositorySession: Codable {
+    let roots: [String]?
+    let activeRoot: String?
+
+    static func capturePendingUpdate(bundle: Bundle = .main) throws {
+        let directory = bundle.bundleURL.deletingLastPathComponent()
+        guard directory.lastPathComponent == ".GitDeck-update",
+              bundle.object(forInfoDictionaryKey: "GitDeckBuildChannel") as? String == "rolling",
+              let id = bundle.object(forInfoDictionaryKey: "GitDeckInstallID") as? String,
+              try String(contentsOf: directory.appendingPathComponent("id"), encoding: .utf8) == id + "\n"
+        else { throw CocoaError(.fileWriteInvalidFileName) }
+        let saved = Self(roots: UserDefaults.standard.stringArray(forKey: RepositorySessionDefaults.rootsKey),
+                         activeRoot: UserDefaults.standard.string(forKey: RepositorySessionDefaults.activeRootKey))
+        try JSONEncoder().encode(saved).write(to: directory.appendingPathComponent("session.json"), options: .atomic)
+    }
+}
+
+// A rolling installer accepts a receipt only from the installed transaction
+// and a live PID. The launch arguments never specify a writable file path.
+struct RollingSessionReceipt {
+    let directory: URL
+    let token: String
+
+    init?(bundle: Bundle = .main) {
+        guard bundle.bundleURL.lastPathComponent == "GitDeck.app",
+              bundle.object(forInfoDictionaryKey: "GitDeckBuildChannel") as? String == "rolling",
+              let id = bundle.object(forInfoDictionaryKey: "GitDeckInstallID") as? String,
+              UUID(uuidString: id) != nil else { return nil }
+        directory = bundle.bundleURL.deletingLastPathComponent().appendingPathComponent(".GitDeck-update")
+        guard let recorded = try? String(contentsOf: directory.appendingPathComponent("id"), encoding: .utf8),
+              recorded == id + "\n" else { return nil }
+        token = id
+    }
+
+    func finish(_ success: Bool) {
+        let file = directory.appendingPathComponent(success ? "ready" : "failed")
+        do {
+            try "\(token) \(ProcessInfo.processInfo.processIdentifier)\n".write(to: file, atomically: true, encoding: .utf8)
+        } catch {
+            NSLog("GitDeck could not acknowledge rolling session restoration.")
+        }
+    }
+}
+
 final class AppDelegate: NSObject, NSApplicationDelegate {
     private let localizer = Localizer()
     private var mainWindowController: MainWindowController?
@@ -67,6 +111,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 exit(2)
             }
             controller.profileCommitDetails(path: repositoryPaths[0], count: count, requireSample: profile == nil)
+            return
+        }
+        if let fallback = AppLaunchOptions.repositorySessionFallbackPath,
+           let receipt = RollingSessionReceipt() {
+            guard let data = try? Data(contentsOf: receipt.directory.appendingPathComponent("session.json")),
+                  let saved = try? JSONDecoder().decode(SavedRepositorySession.self, from: data) else {
+                receipt.finish(false)
+                return
+            }
+            controller.restoreRollingSession(saved, fallback: fallback) { success in
+                receipt.finish(success)
+                if success && !repositoryPaths.isEmpty { controller.loadRepositories(paths: repositoryPaths) }
+            }
             return
         }
         if !repositoryPaths.isEmpty {

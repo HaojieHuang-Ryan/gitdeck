@@ -16,7 +16,7 @@ private enum RemoteBranchFavoritesDefaults {
     static let repositoriesKey = "GitDeck.RemoteBranchFavorites.ByRepository"
 }
 
-private enum RepositorySessionDefaults {
+enum RepositorySessionDefaults {
     static let rootsKey = "GitDeck.RepositorySession.Roots"
     static let activeRootKey = "GitDeck.RepositorySession.ActiveRoot"
 }
@@ -1693,17 +1693,17 @@ final class MainWindowController: NSWindowController {
         loadRepositories(paths: panel.urls.map(\.path))
     }
 
-    private var pendingOpens: [([String], String?)] = []
+    private var pendingOpens: [([String], String?, ((Bool) -> Void)?)] = []
 
     private func drainPendingOpens() {
         guard !isBusy, !pendingOpens.isEmpty else { return }
-        let (paths, preferred) = pendingOpens.removeFirst()
-        loadRepositories(paths: paths, preferredActiveRoot: preferred)
+        let (paths, preferred, completion) = pendingOpens.removeFirst()
+        loadRepositories(paths: paths, preferredActiveRoot: preferred, restoreCompletion: completion)
     }
 
-    func loadRepositories(paths: [String], preferredActiveRoot: String? = nil) {
+    func loadRepositories(paths: [String], preferredActiveRoot: String? = nil, restoreCompletion: ((Bool) -> Void)? = nil) {
         guard !paths.isEmpty else { return }
-        guard !isBusy else { pendingOpens.append((paths, preferredActiveRoot)); return }
+        guard !isBusy else { pendingOpens.append((paths, preferredActiveRoot, restoreCompletion)); return }
         setBusy(true, statusKey: "status.loadingRepository")
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             guard let self else { return }
@@ -1714,6 +1714,11 @@ final class MainWindowController: NSWindowController {
                     return (info, snapshot)
                 }
                 DispatchQueue.main.async {
+                    if restoreCompletion != nil && (loaded.map({ $0.0.root }) != paths || !self.repositorySessions.isEmpty) {
+                        self.setBusy(false)
+                        restoreCompletion?(false)
+                        return
+                    }
                     self.detailLoader.invalidate()
                     for (info, snapshot) in loaded {
                         if let existing = self.repositorySessions.first(where: {
@@ -1741,14 +1746,31 @@ final class MainWindowController: NSWindowController {
                     self.persistRepositorySession()
                     self.renderActiveSession()
                     self.setBusy(false)
+                    restoreCompletion?(true)
                 }
             } catch {
                 DispatchQueue.main.async {
                     self.setBusy(false)
-                    self.present(error: error)
+                    if let restoreCompletion {
+                        self.statusLabel.stringValue = self.errorText(error)
+                        restoreCompletion(false)
+                    } else {
+                        self.present(error: error)
+                    }
                 }
             }
         }
+    }
+
+    func restoreRollingSession(_ saved: SavedRepositorySession, fallback: String, completion: @escaping (Bool) -> Void) {
+        let roots = saved.roots ?? [fallback]
+        let active = saved.roots == nil ? fallback : saved.activeRoot
+        guard Set(roots).count == roots.count, active.map(roots.contains) ?? true else {
+            completion(false)
+            return
+        }
+        if roots.isEmpty { completion(true); return }
+        loadRepositories(paths: roots, preferredActiveRoot: active, restoreCompletion: completion)
     }
 
     func restoreRepositorySession(fallbackPath: String?) -> Bool {

@@ -183,18 +183,19 @@ git config --local gitdeck.codesignIdentity "GitDeck Local Development"
 ./scripts/gitdeck-dev install
 ```
 
-该命令构建 release 包，并原子安装或更新到 `~/Applications/GitDeck.app`。常驻版保留产品
-Bundle ID、可执行文件名 `GitDeck` 和稳定的本机签名，Info.plist 同时记录来源 commit、
-release 配置和 `rolling` 渠道。安装器只会替换带有该渠道标记的 GitDeck，遇到同路径的
-符号链接、其他应用或身份不符的包会拒绝覆盖。
+安装器从已确认的 `origin/main` 提交导出源码，在独立的临时目录编译 Rust、Swift 并打包资源，
+再对候选 release 运行签名验证和无窗口烟测。安装前再次获取主干，并核对提交、工作区应用源码和打包脚本。
+常驻版保留产品 Bundle ID、本机签名和偏好域；Info.plist 记录来源提交、release 配置、rolling 渠道和安装标识。
 
-常驻版存在后，每次成功执行 `finish --push-main` 都会在远端确认目标提交已经进入
-`origin/main` 后，用同一份 release 产物自动更新常驻版，再清理任务与主 checkout 的生成
-目录。未验证、未 push 的分支代码不会进入常驻版；`clean` 和 `finish` 也不会删除
-`~/Applications/GitDeck.app`。如果更新前常驻版正在运行，收尾流程会请求旧进程正常退出，
-等待退出后重开新版，并恢复全部仓库页签及当前页签；旧版尚未保存过会话时，首次升级以主
-checkout 作为回退。如果原本没有运行，则只更新安装，不主动启动。常驻版始终使用稳定的
-Bundle ID，因此应用配置不会因替换 `.app` 而迁移到新的偏好域或被清理。
+`install` 与 `finish --push-main` 使用同一更新流程。多个 clone 更新同一个
+`~/Applications/GitDeck.app` 时按安装位置加锁。更新前若应用正在运行，安装器先记下重启意图，
+请求旧版正常退出，再在同一卷上原子交换新旧应用。首次安装直接移动已签名的候选包。
+更新前未运行时，完成安装即结束；原本运行时，新版必须确认全部已保存仓库页签按原顺序恢复，
+并恢复当前选中的页签。已保存的空会话也会保留，首次升级没有历史会话时使用主 checkout。
+
+升级期间，旧包和重启记录暂存在 `~/Applications/.GitDeck-update/`。
+若启动失败、仓库临时不可用或恢复超时，修复原因后重跑原命令即可续办。若主干已包含更新的修复版本，安装器会保留原会话并改用新版本重试。收到对应新版进程的恢复回执后才移除旧包；
+`finish` 随后清理任务工作区和主 checkout 的构建产物。遇到符号链接或身份不符的应用，安装器会停止。
 
 ## 运行
 

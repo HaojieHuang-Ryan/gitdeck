@@ -3,6 +3,15 @@ import Darwin
 
 private func handleInternalLaunchRequest() {
     let arguments = CommandLine.arguments
+    if Array(arguments.dropFirst()) == ["--gitdeck-capture-upgrade-session"] {
+        do {
+            try SavedRepositorySession.capturePendingUpdate()
+            exit(EXIT_SUCCESS)
+        } catch {
+            fputs("Could not snapshot the saved GitDeck session.\n", stderr)
+            exit(EXIT_FAILURE)
+        }
+    }
     guard let argumentIndex = arguments.firstIndex(
         of: AppLaunchOptions.terminateRunningApplicationArgument
     ) else {

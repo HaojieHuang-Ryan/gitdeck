@@ -7,10 +7,7 @@ readonly PROJECT_ROOT="${SCRIPT_PATH:h:h}"
 readonly RUST_MANIFEST="$PROJECT_ROOT/rust-core/Cargo.toml"
 readonly RUST_TARGET="aarch64-apple-darwin"
 readonly RUST_TARGET_DIR="$PROJECT_ROOT/rust-core/target"
-readonly RESOURCE_ROOT="$PROJECT_ROOT/Sources/GitDeck/Resources"
 readonly INFO_PLIST="$PROJECT_ROOT/app/Info.plist"
-readonly APP_ICON="$PROJECT_ROOT/app/GitDeck.icns"
-readonly SWIFT_BUILD_DIR="$PROJECT_ROOT/.build"
 readonly WORKTREE_NAME="${PROJECT_ROOT:t}"
 readonly DEVELOPMENT_EXECUTABLE_NAME="GitDeckDemo"
 readonly APP_DISPLAY_NAME="GitDeck-$WORKTREE_NAME"
@@ -21,6 +18,7 @@ readonly APP_EXECUTABLE="$APP_OUTPUT/Contents/MacOS/$DEVELOPMENT_EXECUTABLE_NAME
 readonly USER_APPLICATIONS_DIR="${HOME:?HOME is required}/Applications"
 readonly ROLLING_APP_OUTPUT="$USER_APPLICATIONS_DIR/GitDeck.app"
 readonly ROLLING_APP_EXECUTABLE="$ROLLING_APP_OUTPUT/Contents/MacOS/GitDeck"
+readonly ROLLING_STATE="$USER_APPLICATIONS_DIR/.GitDeck-update"
 readonly TERMINATE_RUNNING_APP_ARGUMENT="--gitdeck-terminate-running-application"
 readonly RESTORE_REPOSITORY_SESSION_ARGUMENT="--gitdeck-restore-repository-session"
 readonly DEFAULT_JOBS=4
@@ -187,13 +185,15 @@ package_app() {
     local source_revision="$7"
     local configuration="$8"
     local build_channel="$9"
+    local source_root="${10:-$PROJECT_ROOT}"
+    local install_id="${11:-}"
     local output_parent="${app_output:h}"
     local app_bundle_name="${app_output:t}"
-    local localization_dirs=("$RESOURCE_ROOT"/*.lproj(N))
+    local localization_dirs=("$source_root/Sources/GitDeck/Resources"/*.lproj(N))
 
-    [ "${#localization_dirs[@]}" -gt 0 ] || die "no localization resources found in $RESOURCE_ROOT."
+    [ "${#localization_dirs[@]}" -gt 0 ] || die "no localization resources found in $source_root/Sources/GitDeck/Resources."
     case "$app_output" in
-        "$APP_OUTPUT"|"$ROLLING_APP_OUTPUT") ;;
+        "$APP_OUTPUT"|"$USER_APPLICATIONS_DIR"/.GitDeck-prepare.??????/GitDeck.app) ;;
         *) die "refusing to package an unexpected app path: $app_output" ;;
     esac
     if [ -L "$app_output" ]; then
@@ -233,14 +233,18 @@ package_app() {
 
         mkdir -p "$staging_app/Contents/MacOS" "$staging_app/Contents/Resources"
         cp "$swift_binary" "$staging_app/Contents/MacOS/$executable_name"
-        cp "$INFO_PLIST" "$staging_app/Contents/Info.plist"
-        cp "$APP_ICON" "$staging_app/Contents/Resources/GitDeck.icns"
+        cp "$source_root/app/Info.plist" "$staging_app/Contents/Info.plist"
+        cp "$source_root/app/GitDeck.icns" "$staging_app/Contents/Resources/GitDeck.icns"
         plutil -replace CFBundleDisplayName -string "$display_name" "$staging_app/Contents/Info.plist"
         plutil -replace CFBundleExecutable -string "$executable_name" "$staging_app/Contents/Info.plist"
         plutil -replace CFBundleIdentifier -string "$bundle_identifier" "$staging_app/Contents/Info.plist"
         plutil -insert GitDeckSourceRevision -string "$source_revision" "$staging_app/Contents/Info.plist"
         plutil -insert GitDeckBuildConfiguration -string "$configuration" "$staging_app/Contents/Info.plist"
         plutil -insert GitDeckBuildChannel -string "$build_channel" "$staging_app/Contents/Info.plist"
+
+        if [ -n "$install_id" ]; then
+            plutil -insert GitDeckInstallID -string "$install_id" "$staging_app/Contents/Info.plist"
+        fi
 
         local localization_dir
         for localization_dir in "${localization_dirs[@]}"; do
@@ -270,12 +274,17 @@ package_app() {
 build_app() {
     local configuration="$1"
     local jobs="$2"
+    local source_root="${3:-$PROJECT_ROOT}"
+    local rolling_output="${4:-}"
+    local source_revision="${5:-}"
+    local install_id="${6:-}"
+    local rust_target_dir="$source_root/rust-core/target"
+    local swift_build_dir="$source_root/.build"
     local cargo_path="$(cargo_executable)"
-    local rust_library_dir="$RUST_TARGET_DIR/$RUST_TARGET/$configuration"
+    local rust_library_dir="$rust_target_dir/$RUST_TARGET/$configuration"
     local rust_library="$rust_library_dir/libgitdeck_core.a"
     local macos_deployment_target
     local signing_identity
-    local source_revision
     local cargo_profile_arguments=()
 
     case "$configuration" in
@@ -287,13 +296,13 @@ build_app() {
     require_commands swift codesign plutil security mktemp
 
     local required_path
-    for required_path in "$RUST_MANIFEST" "$PROJECT_ROOT/Package.swift" "$INFO_PLIST" "$APP_ICON" "$RESOURCE_ROOT"; do
+    for required_path in "$source_root/rust-core/Cargo.toml" "$source_root/Package.swift" "$source_root/app/Info.plist" "$source_root/app/GitDeck.icns" "$source_root/Sources/GitDeck/Resources"; do
         [ -e "$required_path" ] || die "required build input is missing: $required_path"
     done
 
-    macos_deployment_target="$(plutil -extract LSMinimumSystemVersion raw "$INFO_PLIST")"
+    macos_deployment_target="$(plutil -extract LSMinimumSystemVersion raw "$source_root/app/Info.plist")"
     signing_identity="$(resolve_signing_identity)"
-    source_revision="$(git -C "$PROJECT_ROOT" rev-parse HEAD)"
+    if [ -z "$source_revision" ]; then source_revision="$(git -C "$PROJECT_ROOT" rev-parse HEAD)"; fi
     if [ "$configuration" = "release" ]; then
         cargo_profile_arguments+=(--release)
     fi
@@ -302,22 +311,22 @@ build_app() {
     MACOSX_DEPLOYMENT_TARGET="$macos_deployment_target" "$cargo_path" build \
         --locked \
         --jobs "$jobs" \
-        --manifest-path "$RUST_MANIFEST" \
+        --manifest-path "$source_root/rust-core/Cargo.toml" \
         --target "$RUST_TARGET" \
-        --target-dir "$RUST_TARGET_DIR" \
+        --target-dir "$rust_target_dir" \
         "${cargo_profile_arguments[@]}"
 
     [ -f "$rust_library" ] || die "Rust build did not produce $rust_library."
 
     local swift_binary_dir
     swift_binary_dir="$(swift build \
-        --package-path "$PROJECT_ROOT" \
-        --scratch-path "$SWIFT_BUILD_DIR" \
+        --package-path "$source_root" \
+        --scratch-path "$swift_build_dir" \
         --configuration "$configuration" \
         --show-bin-path)"
     local swift_binary="$swift_binary_dir/GitDeck"
-    case "$swift_binary" in
-        "$SWIFT_BUILD_DIR"/*/GitDeck) ;;
+    case "${swift_binary:A}" in
+        "${swift_build_dir:A}"/*/GitDeck) ;;
         *) die "Swift build returned an unexpected executable path: $swift_binary" ;;
     esac
 
@@ -326,14 +335,19 @@ build_app() {
     rm -f "$swift_binary"
 
     swift build \
-        --package-path "$PROJECT_ROOT" \
-        --scratch-path "$SWIFT_BUILD_DIR" \
+        --package-path "$source_root" \
+        --scratch-path "$swift_build_dir" \
         --configuration "$configuration" \
         --jobs "$jobs" \
         -Xlinker "-L$rust_library_dir"
 
     [ -x "$swift_binary" ] || die "Swift build did not produce $swift_binary."
 
+    if [ -n "$rolling_output" ]; then
+        package_app "$swift_binary" "$signing_identity" "$rolling_output" GitDeck \
+            "$(plutil -extract CFBundleIdentifier raw "$source_root/app/Info.plist")" GitDeck "$source_revision" release rolling "$source_root" "$install_id"
+        return
+    fi
     package_app \
         "$swift_binary" \
         "$signing_identity" \
@@ -361,35 +375,6 @@ app_metadata_value() {
     plutil -extract "$key" raw "$app_path/Contents/Info.plist" 2>/dev/null || true
 }
 
-release_app_matches_revision() {
-    local source_revision="$1"
-    [ -x "$APP_EXECUTABLE" ] || return 1
-    [ "$(app_metadata_value "$APP_OUTPUT" CFBundleIdentifier)" = \
-        "$(development_bundle_identifier)" ] || return 1
-    [ "$(app_metadata_value "$APP_OUTPUT" CFBundleExecutable)" = \
-        "$DEVELOPMENT_EXECUTABLE_NAME" ] || return 1
-    [ "$(app_metadata_value "$APP_OUTPUT" GitDeckSourceRevision)" = "$source_revision" ] || return 1
-    [ "$(app_metadata_value "$APP_OUTPUT" GitDeckBuildConfiguration)" = "release" ] || return 1
-    [ "$(app_metadata_value "$APP_OUTPUT" GitDeckBuildChannel)" = "development" ] || return 1
-    codesign --verify --strict "$APP_OUTPUT" >/dev/null 2>&1
-}
-
-ensure_release_app() {
-    local source_revision="$1"
-    local jobs="$2"
-
-    if release_app_matches_revision "$source_revision"; then
-        echo "Reusing the verified release app for $source_revision."
-        return
-    fi
-
-    acquire_lock build
-    build_app release "$jobs"
-    release_lock build
-    release_app_matches_revision "$source_revision" || \
-        die "release app does not match source revision $source_revision."
-}
-
 product_bundle_identifier() {
     plutil -extract CFBundleIdentifier raw "$INFO_PLIST"
 }
@@ -399,18 +384,21 @@ development_bundle_identifier() {
 }
 
 validate_rolling_app_target() {
-    [ ! -L "$ROLLING_APP_OUTPUT" ] || \
+    local bundle="${1:-$ROLLING_APP_OUTPUT}"
+    [ ! -L "$bundle" ] || \
         die "refusing to manage a symbolic link at $ROLLING_APP_OUTPUT."
-    [ -d "$ROLLING_APP_OUTPUT" ] || \
+    [ -d "$bundle" ] || \
         die "installed GitDeck target is not an app directory: $ROLLING_APP_OUTPUT"
-    [ -x "$ROLLING_APP_EXECUTABLE" ] || \
+    [ "$(app_metadata_value "$bundle" GitDeckBuildConfiguration)" = release ] ||
+        die "rolling bundle at $bundle is not a release build."
+    [ -x "$bundle/Contents/MacOS/GitDeck" ] || \
         die "installed GitDeck executable is missing: $ROLLING_APP_EXECUTABLE"
-    [ "$(app_metadata_value "$ROLLING_APP_OUTPUT" CFBundleExecutable)" = "GitDeck" ] || \
+    [ "$(app_metadata_value "$bundle" CFBundleExecutable)" = "GitDeck" ] || \
         die "installed GitDeck has an unexpected executable name."
-    [ "$(app_metadata_value "$ROLLING_APP_OUTPUT" CFBundleIdentifier)" = \
+    [ "$(app_metadata_value "$bundle" CFBundleIdentifier)" = \
         "$(product_bundle_identifier)" ] || \
         die "refusing to replace an app with an unexpected bundle identifier at $ROLLING_APP_OUTPUT."
-    [ "$(app_metadata_value "$ROLLING_APP_OUTPUT" GitDeckBuildChannel)" = "rolling" ] || \
+    [ "$(app_metadata_value "$bundle" GitDeckBuildChannel)" = "rolling" ] || \
         die "refusing to replace an app not installed by GitDeck's rolling installer."
 }
 
@@ -421,66 +409,170 @@ rolling_app_is_installed() {
     validate_rolling_app_target
 }
 
-install_rolling_app() {
-    local source_revision="$1"
-    local signing_identity
-    local bundle_identifier
-
-    release_app_matches_revision "$source_revision" || \
-        die "cannot install a release app that does not match $source_revision."
-    if [ -e "$ROLLING_APP_OUTPUT" ] || [ -L "$ROLLING_APP_OUTPUT" ]; then
-        validate_rolling_app_target
-    fi
-
-    signing_identity="$(resolve_signing_identity)"
-    bundle_identifier="$(product_bundle_identifier)"
-    package_app \
-        "$APP_EXECUTABLE" \
-        "$signing_identity" \
-        "$ROLLING_APP_OUTPUT" \
-        "GitDeck" \
-        "$bundle_identifier" \
-        "GitDeck" \
-        "$source_revision" \
-        "release" \
-        "rolling"
-    validate_rolling_app_target
-    codesign --verify --strict "$ROLLING_APP_OUTPUT"
-    echo "Installed GitDeck $source_revision at $ROLLING_APP_OUTPUT"
+require_install_source() {
+    local revision="$1"
+    local dirty
+    [ "$(git -C "$PROJECT_ROOT" rev-parse HEAD)" = "$revision" ] &&
+        [ "$(git -C "$PROJECT_ROOT" rev-parse origin/main)" = "$revision" ] ||
+        die "rolling installation requires the confirmed origin/main revision."
+    dirty="$(git -C "$PROJECT_ROOT" status --porcelain --untracked-files=all -- \
+        rust-core Sources Package.swift app scripts/gitdeck-dev)"
+    [ -z "$dirty" ] || die "rolling installation requires clean build inputs and installer."
 }
 
-integrated_install_revision() {
-    local head_revision
-    local remote_revision
-    local product_changes
-
-    git -C "$PROJECT_ROOT" remote get-url origin >/dev/null 2>&1 || die "origin remote is required."
+prepare_rolling_update() (
+    set -euo pipefail
+    local revision="$1" jobs="$2"
+    local stage snapshot token
+    require_install_source "$revision"
+    stage="$(mktemp -d "$USER_APPLICATIONS_DIR/.GitDeck-prepare.XXXXXX")"
+    snapshot="$(mktemp -d "${TMPDIR:-/tmp}/gitdeck-source.XXXXXX")"
+    trap 'rm -rf -- "$snapshot"; if [ -d "$stage" ]; then rm -rf -- "$stage"; fi' EXIT
+    token="$(uuidgen)"
+    git -C "$PROJECT_ROOT" archive "$revision" -- Package.swift Sources rust-core app | tar -xf - -C "$snapshot"
+    (cd "$snapshot"; build_app release "$jobs" "$snapshot" "$stage/GitDeck.app" "$revision" "$token")
+    run_smoke_check_locked "$stage/GitDeck.app/Contents/MacOS/GitDeck"
     git -C "$PROJECT_ROOT" fetch origin main
-    head_revision="$(git -C "$PROJECT_ROOT" rev-parse HEAD)"
-    remote_revision="$(git -C "$PROJECT_ROOT" rev-parse origin/main)"
-    [ "$head_revision" = "$remote_revision" ] || \
-        die "install requires HEAD to equal the latest origin/main commit."
-    product_changes="$(git -C "$PROJECT_ROOT" status --porcelain --untracked-files=all -- \
-        rust-core Sources Package.swift app)"
-    [ -z "$product_changes" ] || \
-        die "install refuses uncommitted app source changes; use a clean origin/main product tree."
-    print -r -- "$head_revision"
+    require_install_source "$revision"
+    print -r -- "$token" > "$stage/id"
+    print -r -- "$revision" > "$stage/revision"
+    if [ -n "$(app_pids_for_executable "$ROLLING_APP_EXECUTABLE")" ]; then
+        touch "$stage/restart"
+    fi
+    if [ -d "$ROLLING_STATE" ]; then
+        supersede_rolling_update "$stage"
+    else
+        mv "$stage" "$ROLLING_STATE"
+    fi
+)
+
+# Both bundles live on the same volume. Darwin swaps both directory entries
+# in one operation, leaving the previous bundle in the transaction directory.
+swap_rolling_bundles() {
+    /usr/bin/swift -e 'import Darwin
+        let args = CommandLine.arguments
+        guard args.count == 3, renamex_np(args[1], args[2], UInt32(RENAME_SWAP)) == 0
+            else { perror("GitDeck bundle exchange"); exit(1) }' "$1" "$2"
+}
+
+validate_rolling_state() {
+    local token revision field
+    [ -d "$ROLLING_STATE" ] && [ ! -L "$ROLLING_STATE" ] || die "invalid rolling update directory."
+    for field in id revision; do
+        [ -f "$ROLLING_STATE/$field" ] && [ ! -L "$ROLLING_STATE/$field" ] || die "incomplete rolling update record."
+    done
+    token="$(<"$ROLLING_STATE/id")"
+    revision="$(<"$ROLLING_STATE/revision")"
+    [[ "$token" =~ '^[[:xdigit:]]{8}(-[[:xdigit:]]{4}){3}-[[:xdigit:]]{12}$' ]] &&
+        [[ "$revision" =~ '^[[:xdigit:]]{40}$|^[[:xdigit:]]{64}$' ]] || die "invalid rolling update record."
+    for field in restart ready failed session.json; do
+        [ ! -L "$ROLLING_STATE/$field" ] || die "unexpected linked rolling update record."
+    done
+    if [ -e "$ROLLING_STATE/GitDeck.app" ] || [ -L "$ROLLING_STATE/GitDeck.app" ]; then
+        validate_rolling_app_target "$ROLLING_STATE/GitDeck.app"
+    fi
+}
+
+# A newer confirmed revision can repair a version which never starts. Put the
+# original bundle back first. The old journal remains resumable until the
+# freshly built candidate and its inherited restart intent are exchanged.
+supersede_rolling_update() {
+    local stage="$1" pending="$ROLLING_STATE/GitDeck.app" pids
+    if [ -f "$ROLLING_STATE/restart" ]; then touch "$stage/restart"; fi
+    if [ -f "$ROLLING_STATE/session.json" ]; then cp "$ROLLING_STATE/session.json" "$stage/"; fi
+    if [ "$(app_metadata_value "$ROLLING_APP_OUTPUT" GitDeckInstallID)" = "$(<"$ROLLING_STATE/id")" ] &&
+        [ -d "$pending" ]; then
+        validate_rolling_app_target
+        codesign --verify --strict "$pending"
+        pids="$(app_pids_for_executable "$ROLLING_APP_EXECUTABLE")"
+        if [ -n "$pids" ]; then
+            touch "$ROLLING_STATE/restart" "$stage/restart"
+            stop_rolling_app "$pids" "$stage/GitDeck.app/Contents/MacOS/GitDeck"
+        fi
+        swap_rolling_bundles "$pending" "$ROLLING_APP_OUTPUT"
+    fi
+    swap_rolling_bundles "$ROLLING_STATE" "$stage"
+}
+
+complete_rolling_update() {
+    local pending="$ROLLING_STATE/GitDeck.app" fallback="$1" pids
+    validate_rolling_state
+    local token="$(<"$ROLLING_STATE/id")" revision="$(<"$ROLLING_STATE/revision")"
+    if [ "$(app_metadata_value "$ROLLING_APP_OUTPUT" GitDeckInstallID)" != "$token" ]; then
+        validate_rolling_app_target "$pending"
+        [ "$(app_metadata_value "$pending" GitDeckInstallID)" = "$token" ] &&
+            [ "$(app_metadata_value "$pending" GitDeckSourceRevision)" = "$revision" ] || die "pending bundle identity mismatch."
+        codesign --verify --strict "$pending"
+        if rolling_app_is_installed; then
+            pids="$(app_pids_for_executable "$ROLLING_APP_EXECUTABLE")"
+            if [ -n "$pids" ]; then
+                touch "$ROLLING_STATE/restart"
+                stop_rolling_app "$pids" "$pending/Contents/MacOS/GitDeck"
+            fi
+            if [ -f "$ROLLING_STATE/restart" ] && [ ! -f "$ROLLING_STATE/session.json" ]; then
+                "$pending/Contents/MacOS/GitDeck" --gitdeck-capture-upgrade-session ||
+                    die "could not preserve the saved repository session."
+            fi
+            swap_rolling_bundles "$pending" "$ROLLING_APP_OUTPUT"
+        else
+            mv "$pending" "$ROLLING_APP_OUTPUT"
+        fi
+    fi
+    validate_rolling_app_target
+    [ "$(app_metadata_value "$ROLLING_APP_OUTPUT" GitDeckSourceRevision)" = "$revision" ] || die "installed revision mismatch."
+    codesign --verify --strict "$ROLLING_APP_OUTPUT"
+    if [ -f "$ROLLING_STATE/restart" ]; then
+        restore_rolling_session "$fallback" "$token"
+    fi
+    # Retire the journal atomically before releasing its old bundle.
+    local completed="$USER_APPLICATIONS_DIR/.GitDeck-completed-$token"
+    [ ! -e "$completed" ] && [ ! -L "$completed" ] || die "unexpected completed update directory."
+    mv "$ROLLING_STATE" "$completed"
+    rm -r -- "$completed"
+    echo "Installed GitDeck $revision."
+}
+
+update_rolling_app() {
+    local revision="$1" jobs="$2" fallback="$3"
+    local lock_file="$USER_APPLICATIONS_DIR/.GitDeck-install.lock" lock_fd
+    mkdir -p "$USER_APPLICATIONS_DIR"
+    [ ! -L "$lock_file" ] || die "refusing linked install lock."
+    [ ! -e "$lock_file" ] || [ -f "$lock_file" ] || die "unexpected install lock type."
+    touch "$lock_file"
+    zmodload zsh/system
+    zsystem flock -t 900 -f lock_fd "$lock_file" || die "rolling installer is busy."
+    require_install_source "$revision"
+    if [ -e "$ROLLING_STATE" ] || [ -L "$ROLLING_STATE" ]; then
+        validate_rolling_state
+        if [ "$(<"$ROLLING_STATE/revision")" = "$revision" ]; then
+            complete_rolling_update "$fallback"
+            zsystem flock -u "$lock_fd"
+            return
+        fi
+    fi
+    if [ "${4:-finish}" = finish ] && [ ! -d "$ROLLING_STATE" ] && rolling_app_is_installed &&
+        [ "$(app_metadata_value "$ROLLING_APP_OUTPUT" GitDeckSourceRevision)" = "$revision" ] &&
+        [ -n "$(app_metadata_value "$ROLLING_APP_OUTPUT" GitDeckInstallID)" ]; then
+        codesign --verify --strict "$ROLLING_APP_OUTPUT"
+    else
+        acquire_lock build
+        prepare_rolling_update "$revision" "$jobs"
+        release_lock build
+        complete_rolling_update "$fallback"
+    fi
+    zsystem flock -u "$lock_fd"
 }
 
 install_integrated_app() {
-    local jobs="$1"
+    local jobs="$1" revision fallback
     local -x GIT_TERMINAL_PROMPT=0
-    local source_revision
-
     acquire_lock publish
     ensure_no_git_operation
-    source_revision="$(integrated_install_revision)"
-    if [ -e "$ROLLING_APP_OUTPUT" ] || [ -L "$ROLLING_APP_OUTPUT" ]; then
-        validate_rolling_app_target
-    fi
+    git -C "$PROJECT_ROOT" fetch origin main
+    revision="$(git -C "$PROJECT_ROOT" rev-parse origin/main)"
+    fallback="$(find_main_worktree)"
     acquire_lock demo
-    ensure_release_app "$source_revision" "$jobs"
-    install_rolling_app "$source_revision"
+    update_rolling_app "$revision" "$jobs" "${fallback:-$PROJECT_ROOT}" install
     release_lock demo
     release_lock publish
 }
@@ -489,29 +581,16 @@ install_integrated_app() {
 # executable identities are separate from the rolling app in ~/Applications.
 app_pids_for_executable() {
     local executable="$1"
-    ps -axo pid=,command= | while read -r pid command; do
-        if [[ "$command" == "$executable"* ]]; then
+    ps -axo pid=,comm= | while read -r pid command; do
+        if [[ "$command" == "$executable" ]]; then
             echo "$pid"
         fi
     done
 }
 
-restart_rolling_app() {
-    local fallback_repository_path="$1"
-    local running_pids="$2"
-    local process_identifier
-    local termination_attempt
-    local termination_requested
-    local shutdown_attempt
-    local launch_attempt
-    local still_running=0
-
-    [ -n "$running_pids" ] || return
-    [ -d "$fallback_repository_path" ] || \
-        die "cannot use a session fallback that is not a directory: $fallback_repository_path"
-    validate_rolling_app_target
-    require_commands open ps
-
+stop_rolling_app() {
+    local running_pids="$1" helper="${2:-$ROLLING_APP_EXECUTABLE}"
+    local process_identifier termination_attempt termination_requested shutdown_attempt still_running=0
     for process_identifier in "${(@f)running_pids}"; do
         [[ "$process_identifier" == <-> ]] && [ "$process_identifier" -gt 1 ] || \
             die "invalid running GitDeck process identifier: $process_identifier"
@@ -521,7 +600,7 @@ restart_rolling_app() {
                 termination_requested=1
                 break
             fi
-            if "$ROLLING_APP_EXECUTABLE" \
+            if "$helper" \
                 "$TERMINATE_RUNNING_APP_ARGUMENT" "$process_identifier"; then
                 termination_requested=1
                 break
@@ -547,17 +626,34 @@ restart_rolling_app() {
     [ "$still_running" -eq 0 ] || \
         die "running GitDeck did not quit within 10 seconds."
 
-    open -a "$ROLLING_APP_OUTPUT" --args \
-        "$RESTORE_REPOSITORY_SESSION_ARGUMENT" "$fallback_repository_path" || \
-        die "failed to reopen the updated GitDeck app."
-    for launch_attempt in {1..100}; do
-        if [ -n "$(app_pids_for_executable "$ROLLING_APP_EXECUTABLE")" ]; then
-            echo "Restarted GitDeck and restored its repository session."
+}
+
+rolling_session_ready() {
+    local token="$1" pid
+    [ -f "$ROLLING_STATE/ready" ] || return 1
+    for pid in "${(@f)$(app_pids_for_executable "$ROLLING_APP_EXECUTABLE")}"; do
+        [ -n "$pid" ] && [ "$(cat "$ROLLING_STATE/ready")" = "$token $pid" ] && return 0
+    done
+    return 1
+}
+
+restore_rolling_session() {
+    local fallback="$1" token="$2" pids attempt
+    if rolling_session_ready "$token"; then return; fi
+    pids="$(app_pids_for_executable "$ROLLING_APP_EXECUTABLE")"
+    if [ -n "$pids" ]; then stop_rolling_app "$pids"; fi
+    rm -f -- "$ROLLING_STATE/ready" "$ROLLING_STATE/failed"
+    open -a "$ROLLING_APP_OUTPUT" --args "$RESTORE_REPOSITORY_SESSION_ARGUMENT" "$fallback" ||
+        die "failed to reopen GitDeck; rerun the same command to resume."
+    for attempt in {1..600}; do
+        if rolling_session_ready "$token"; then
+            echo "GitDeck confirmed repository session restoration."
             return
         fi
-        sleep 0.1
+        [ ! -f "$ROLLING_STATE/failed" ] || die "GitDeck could not restore the saved session; update retained."
+        sleep 0.2
     done
-    die "the updated GitDeck app did not start within 10 seconds."
+    die "GitDeck did not confirm session restoration; update retained for retry."
 }
 
 open_demo() {
@@ -572,6 +668,7 @@ open_demo() {
 # Smoke launches the executable in prohibited activation mode, without a window
 # or desktop input, so verification never takes over the user's foreground app.
 run_smoke_check_locked() {
+    local executable="${1:-$APP_EXECUTABLE}"
     require_commands git
 
     (
@@ -597,7 +694,7 @@ run_smoke_check_locked() {
         print -r -- "GitDeck smoke" > "$smoke_repo/sample.txt"
         git -C "$smoke_repo" add -- sample.txt
         git -C "$smoke_repo" -c user.name=GitDeck -c user.email=smoke@example.invalid commit -qm smoke
-        "$APP_EXECUTABLE" --gitdeck-headless-smoke "$smoke_repo"
+        "$executable" --gitdeck-headless-smoke "$smoke_repo"
         echo "GitDeck smoke check passed: repository, history, metadata and file changes loaded."
     )
 }
@@ -798,9 +895,8 @@ finish_task() {
     local pushed_head=""
     local remote_before=""
     local remote_after=""
-    local update_rolling_app=0
+    local rolling_enabled=0
     local rolling_revision=""
-    local rolling_app_pids=""
 
     [[ "$branch" == agent/* ]] || die "finish must run from an agent/* task branch."
     [ -n "$main_worktree" ] || die "the main worktree could not be found."
@@ -814,8 +910,8 @@ finish_task() {
         die "commit all task changes before finish."
     [ -z "$(git -C "$main_worktree" status --porcelain --untracked-files=all)" ] || \
         die "the main worktree must be clean before finish."
-    if rolling_app_is_installed; then
-        update_rolling_app=1
+    if [ -e "$ROLLING_STATE" ] || rolling_app_is_installed; then
+        rolling_enabled=1
     fi
     ensure_no_git_operation
     acquire_lock demo
@@ -862,14 +958,12 @@ finish_task() {
 
     [ "$attempt" -le 3 ] || die "push did not succeed after 3 attempts."
 
-    if [ "$update_rolling_app" -eq 1 ]; then
+    if [ "$rolling_enabled" -eq 1 ]; then
         git -C "$PROJECT_ROOT" merge-base --is-ancestor HEAD origin/main || \
             die "task branch cannot fast-forward to the confirmed origin/main revision."
         git -C "$PROJECT_ROOT" merge --ff-only origin/main
         rolling_revision="$(git -C "$PROJECT_ROOT" rev-parse HEAD)"
-        ensure_release_app "$rolling_revision" "$jobs"
-        install_rolling_app "$rolling_revision"
-        rolling_app_pids="$(app_pids_for_executable "$ROLLING_APP_EXECUTABLE")"
+        update_rolling_app "$rolling_revision" "$jobs" "$main_worktree"
     fi
 
     git -C "$main_worktree" merge --ff-only origin/main
@@ -879,21 +973,13 @@ finish_task() {
     [ -z "$(git -C "$main_worktree" status --porcelain --untracked-files=all)" ] || \
         die "main worktree is not clean after generated output cleanup."
 
-    if [ -n "$rolling_app_pids" ]; then
-        restart_rolling_app "$main_worktree" "$rolling_app_pids"
-    fi
-
     cd "$main_worktree"
     git worktree remove "$task_root"
     git branch -d "$branch"
     release_lock demo
     release_lock publish
-    if [ "$update_rolling_app" -eq 1 ]; then
-        if [ -n "$rolling_app_pids" ]; then
-            echo "Published $pushed_head, installed and restarted GitDeck $rolling_revision, cleaned outputs, and removed $task_root"
-        else
-            echo "Published $pushed_head, installed GitDeck $rolling_revision, cleaned outputs, and removed $task_root"
-        fi
+    if [ "$rolling_enabled" -eq 1 ]; then
+        echo "Published $pushed_head, confirmed GitDeck $rolling_revision, cleaned outputs, and removed $task_root"
     else
         echo "Published $pushed_head, cleaned task/main outputs, and removed worktree $task_root"
     fi
