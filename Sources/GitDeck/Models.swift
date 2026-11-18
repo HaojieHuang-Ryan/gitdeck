@@ -195,6 +195,7 @@ struct CommandDescriptor: Decodable {
     let risk: String
     let enabled: Bool
     let disabledReasonKey: String?
+    let disabledReasonArguments: [String: String]
 }
 
 struct CommandRequest: Codable {
@@ -221,6 +222,7 @@ struct LocalizedMessage: Decodable {
 }
 
 struct CommandPreview: Decodable {
+    let approval: String
     let titleKey: String
     let descriptionKey: String
     let exampleKey: String

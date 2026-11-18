@@ -189,14 +189,10 @@
 "disabled.squashMustStartAtHead" = "所选范围必须从 HEAD 开始。";
 "disabled.contiguousCommitRangeRequired" = "请选择沿第一父提交连续的一段提交。";
 "disabled.mergeCommitRangeUnsupported" = "所选范围不能包含合并提交。";
-"disabled.currentWorktree" = "不能删除当前 Worktree。";
-"disabled.lockedWorktree" = "请先解锁这个 Worktree，再执行删除。";
-"disabled.prunableWorktree" = "这个 Worktree 目录已缺失，请先用 Git 清理记录。";
-"disabled.dirtyWorktree" = "删除前请先提交、暂存或丢弃这个 Worktree 中的修改。";
 
 "warning.pushState" = "本地分支领先 {ahead} 条提交，落后 {behind} 条提交。";
-"warning.rebaseState" = "该分支领先 {ahead} 条提交、落后 {behind} 条提交；如果发生冲突或其他 Git 错误，GitDeck 会自动中止 Rebase 并恢复分支原状态。";
-"warning.fetchRebaseState" = "当前缓存状态为领先 {ahead} 条、落后 {behind} 条；Fetch 后会重新检查。发生冲突时 Rebase 会暂停，需要手动解决。";
+"warning.rebaseState" = "该分支领先 {ahead} 条、落后 {behind} 条。GitDeck 在临时 Worktree 重放提交，成功后更新所选分支。";
+"warning.fetchRebaseState" = "当前领先 {ahead} 条、落后 {behind} 条。Fetch 后会重新检查上游，在临时 Worktree 重放提交。";
 "warning.publishedRewrite" = "这会改写可能已经发布的历史，之后推送可能需要使用 force-with-lease。";
 
 "command.cherryPick.title" = "Cherry-pick";
@@ -298,9 +294,7 @@
 "error.currentBranchRequired" = "当前处于 detached HEAD，请先切换到本地分支。";
 "error.upstreamNotRemote" = "上游 {upstream} 不是远程跟踪分支，不能先 Fetch 再 Rebase。";
 "error.fetchRebaseStateChanged" = "Fetch 已完成，但 {branch}、{upstream} 或 HEAD 同时发生了变化，因此没有开始 Rebase。";
-"error.rebaseStateChanged" = "分支 {branch} 或它的上游 {upstream} 在 Rebase 开始前发生了变化。";
-"error.rebaseRolledBack" = "分支 {branch} Rebase 到 {upstream} 时失败；GitDeck 已将分支恢复到操作前的状态。";
-"error.rebaseRollbackFailed" = "分支 {branch} Rebase 到 {upstream} 时失败，且自动回滚或清理未能完成。恢复引用：{recovery}";
+"error.rebaseRolledBack" = "在临时 Worktree 将 {branch} Rebase 到 {upstream} 时失败。原提交恢复引用：{recovery}。";
 "error.branchNotBehind" = "分支 {branch} 已不再落后于上游。";
 "error.noHead" = "这个代码仓还没有 HEAD 提交。";
 "error.latestCommitOnly" = "改写历史前，请选择最近一条提交。";
@@ -315,7 +309,6 @@
 "error.worktreeNotFound" = "Worktree {path} 已不在注册列表中。";
 "error.worktreeBranchChanged" = "Worktree {path} 已不再签出分支 {branch}。";
 "error.temporaryWorktreeUnavailable" = "GitDeck 无法为这个分支创建临时 Worktree。";
-"error.temporaryWorktreeCleanupFailed" = "GitDeck 无法移除临时 Worktree {path}。";
 "error.currentWorktree" = "不能删除当前 Worktree。";
 "error.currentBranch" = "不能删除当前分支。";
 "error.branchCheckedOutInWorktree" = "分支 {name} 已在另一个 Worktree 中签出。";
@@ -360,3 +353,23 @@
 "menu.decreaseFontSize" = "缩小字体";
 "menu.increaseFontSize.tooltip" = "将全局正文字号增加 1pt，立即生效并保存。";
 "menu.decreaseFontSize.tooltip" = "将全局正文字号减少 1pt，立即生效并保存。";
+
+"warning.pushTarget" = "将 {source} 推送到 {remote} 的 {destination}。预览时的远程跟踪提交为 {expected}。";
+
+"error.commandStateChanged" = "仓库状态或操作目标已变化，请重新打开该操作并查看最新影响。";
+
+"error.operationInProgress" = "请先完成 {path} 中正在进行的 Git 操作。";
+
+"error.ambiguousPushEndpoint" = "远程 {remote} 配置了多个推送地址，此操作需要唯一的推送目的地。";
+
+"error.worktreeLocalFiles" = "此 Worktree 有 {count} 个仅保存在本机的文件，请先移走或备份。示例：{examples}";
+
+"error.rebasePreserved" = "Rebase 已停止。请检查 {path} 和原分支后再继续。原提交恢复引用：{recovery}。";
+
+"error.rebaseInstallIncomplete" = "Git 在写入重放后的文件后未能完成分支更新，请先检查暂存区和分支。";
+
+"error.pushNeedsFastForward" = "所选分支无法快进更新上游，请先获取并检查分叉情况。";
+"error.unmergedBranch" = "分支 {name} 尚未完全合并。";
+"error.branchConfigCleanup" = "分支 {name} 已删除，但其本地配置清理失败。恢复引用：{recovery}";
+"error.localFilesUnreadable" = "Git 未能检查全部本地文件，请核对 Worktree 的读取权限后再删除。";
+"error.rebaseCleanupAfterSuccess" = "分支 {branch} 已更新。请检查保留的临时 Worktree：{path}。原提交恢复引用：{recovery}。";

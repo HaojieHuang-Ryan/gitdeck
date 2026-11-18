@@ -103,6 +103,7 @@ final class SidebarNode: NSObject {
 }
 
 final class MenuCommandPayload: NSObject {
+    let sessionID: UUID
     let descriptor: CommandDescriptor
     let context: CommandContext
     let oids: [String]
@@ -114,12 +115,14 @@ final class MenuCommandPayload: NSObject {
     }
 
     init(
+        sessionID: UUID,
         descriptor: CommandDescriptor,
         context: CommandContext,
         oids: [String] = [],
         reference: ReferenceSummary? = nil,
         worktree: WorktreeSummary? = nil
     ) {
+        self.sessionID = sessionID
         self.descriptor = descriptor
         self.context = context
         self.oids = oids

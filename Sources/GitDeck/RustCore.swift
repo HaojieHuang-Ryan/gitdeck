@@ -92,13 +92,8 @@ final class RustCore {
         return try decode(pointer, as: CommandPreview.self)
     }
 
-    func execute(path: String, request: CommandRequest) throws -> OperationResult {
-        let json = try encode(request)
-        let pointer = path.withCString { pathPointer in
-            json.withCString { jsonPointer in
-                gr_execute_command(pathPointer, jsonPointer)
-            }
-        }
+    func execute(_ preview: CommandPreview) throws -> OperationResult {
+        let pointer = preview.approval.withCString { gr_execute_approved_command($0) }
         return try decode(pointer, as: OperationResult.self)
     }
 

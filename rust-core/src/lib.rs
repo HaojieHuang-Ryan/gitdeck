@@ -2,7 +2,9 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::env;
 use std::ffi::{CStr, CString, OsString};
+use std::io::{BufRead, BufReader, Write};
 use std::os::raw::c_char;
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -225,9 +227,10 @@ struct CommandDescriptor {
     enabled: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     disabled_reason_key: Option<String>,
+    disabled_reason_arguments: BTreeMap<String, String>,
 }
 
-#[derive(Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct CommandRequest {
     command: String,
@@ -253,6 +256,7 @@ struct LocalizedMessage {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct CommandPreview {
+    approval: String,
     title_key: String,
     description_key: String,
     example_key: String,
@@ -273,6 +277,7 @@ struct OperationResult {
     recovery_ref: Option<String>,
 }
 
+#[derive(Serialize)]
 struct DeletionPlan {
     arguments: BTreeMap<String, String>,
     command_args: Vec<String>,
@@ -293,6 +298,7 @@ struct SquashSelection {
     issue: Option<SquashSelectionIssue>,
 }
 
+#[derive(Serialize)]
 struct SquashPlan {
     arguments: BTreeMap<String, String>,
     reset_args: Vec<String>,
@@ -311,19 +317,16 @@ struct RebaseUpstreamState {
     tracked_state_is_clean: bool,
 }
 
+#[derive(Serialize)]
 struct RebaseUpstreamPlan {
+    worktree_identity: Option<(u64, u64)>,
     branch: String,
     full_branch_name: String,
     upstream: String,
     arguments: BTreeMap<String, String>,
-    command_args: Vec<String>,
+    upstream_oid: String,
     head_oid: String,
     worktree_path: Option<PathBuf>,
-}
-
-struct RebaseExecutionWorktree {
-    path: PathBuf,
-    temporary: bool,
 }
 
 struct RemoteUpstream {
@@ -333,16 +336,40 @@ struct RemoteUpstream {
     remote_ref: String,
 }
 
+#[derive(Serialize)]
 struct FetchRebaseUpstreamPlan {
+    upstream_oid: Option<String>,
     branch: String,
     upstream: String,
     remote: String,
     remote_ref: String,
     arguments: BTreeMap<String, String>,
     fetch_args: Vec<String>,
-    rebase_args: Vec<String>,
+
     head_oid: String,
     behind: usize,
+}
+
+#[derive(Serialize)]
+enum CommandAction {
+    Git(Vec<String>),
+    Rewrite { args: Vec<String>, head: String },
+    Delete(DeletionPlan),
+    Squash(SquashPlan),
+    Rebase(RebaseUpstreamPlan),
+    FetchRebase(FetchRebaseUpstreamPlan),
+}
+
+#[derive(Serialize, Deserialize)]
+struct Approval {
+    root: PathBuf,
+    request: CommandRequest,
+    state: serde_json::Value,
+}
+
+struct PreparedCommand {
+    preview: CommandPreview,
+    action: CommandAction,
 }
 
 struct GitOutput {
@@ -397,6 +424,14 @@ fn git_binary() -> OsString {
 
 fn git_command(root: &Path, args: &[String]) -> Command {
     let mut command = Command::new(git_binary());
+    for key in [
+        "GIT_DIR",
+        "GIT_COMMON_DIR",
+        "GIT_WORK_TREE",
+        "GIT_INDEX_FILE",
+    ] {
+        command.env_remove(key);
+    }
     command
         .arg("-C")
         .arg(root)
@@ -415,20 +450,31 @@ fn output_text(output: &Output) -> GitOutput {
 }
 
 fn run_git(root: &Path, args: &[String]) -> Result<GitOutput, CoreError> {
-    let output = git_command(root, args).output()?;
-    let text = output_text(&output);
+    run_git_output(root, args).map(|output| output_text(&output))
+}
+
+fn run_git_output(root: &Path, args: &[String]) -> Result<Output, CoreError> {
+    check_git_output(root, args, git_command(root, args).output()?)
+}
+
+fn check_git_output(root: &Path, args: &[String], output: Output) -> Result<Output, CoreError> {
     if output.status.success() {
-        Ok(text)
-    } else {
-        let details = if text.stderr.trim().is_empty() {
-            text.stdout.clone()
-        } else {
-            text.stderr.clone()
-        };
-        Err(CoreError::new("error.gitFailed")
-            .argument("command", display_git_command(root, args))
-            .details(details.trim().to_string()))
+        return Ok(output);
     }
+    let text = output_text(&output);
+    let details = if text.stderr.trim().is_empty() {
+        text.stdout
+    } else {
+        text.stderr
+    };
+    Err(CoreError::new("error.gitFailed")
+        .argument("command", display_git_command(root, args))
+        .details(details.trim()))
+}
+
+fn git_path_output(root: &Path, args: &[String]) -> Result<String, CoreError> {
+    String::from_utf8(run_git_output(root, args)?.stdout)
+        .map_err(|_| CoreError::new("error.invalidUtf8"))
 }
 
 fn try_git(root: &Path, args: &[String]) -> Option<String> {
@@ -463,7 +509,7 @@ fn discover_repository(path: &str) -> Result<RepositoryInfo, CoreError> {
         return Err(CoreError::new("error.pathNotFound").argument("path", path));
     }
 
-    let root = run_git(
+    let mut root = git_path_output(
         &candidate,
         &["rev-parse".to_string(), "--show-toplevel".to_string()],
     )
@@ -471,10 +517,10 @@ fn discover_repository(path: &str) -> Result<RepositoryInfo, CoreError> {
         CoreError::new("error.notRepository")
             .argument("path", path)
             .details(error.details)
-    })?
-    .stdout
-    .trim()
-    .to_string();
+    })?;
+    if root.ends_with('\n') {
+        root.pop();
+    }
 
     let root_path = PathBuf::from(&root);
     let name = root_path
@@ -786,29 +832,32 @@ fn reference_ahead_behind(root: &Path, reference: &str, upstream: Option<&str>) 
     let Some(upstream) = upstream else {
         return (0, 0);
     };
-    let range = format!("{upstream}...{reference}");
-    let output = try_git(
+    checked_ahead_behind(root, reference, upstream).unwrap_or_default()
+}
+
+fn checked_ahead_behind(
+    root: &Path,
+    reference: &str,
+    upstream: &str,
+) -> Result<(usize, usize), CoreError> {
+    let output = run_git(
         root,
         &[
-            "rev-list".to_string(),
-            "--left-right".to_string(),
-            "--count".to_string(),
-            range,
+            "rev-list".into(),
+            "--left-right".into(),
+            "--count".into(),
+            format!("{upstream}...{reference}"),
         ],
-    );
-    let Some(output) = output else {
-        return (0, 0);
+    )?;
+    let mut fields = output.stdout.split_whitespace();
+    let mut count = || {
+        fields
+            .next()
+            .and_then(|v| v.parse().ok())
+            .ok_or_else(|| CoreError::new("error.commandStateChanged"))
     };
-    let mut values = output.split_whitespace();
-    let behind = values
-        .next()
-        .and_then(|value| value.parse().ok())
-        .unwrap_or(0);
-    let ahead = values
-        .next()
-        .and_then(|value| value.parse().ok())
-        .unwrap_or(0);
-    (ahead, behind)
+    let behind = count()?;
+    Ok((count()?, behind))
 }
 
 fn is_current_user_author(author: &str, email: &str, identity: &GitIdentity) -> bool {
@@ -972,26 +1021,26 @@ fn parse_tracking_counts(value: &str) -> (usize, usize) {
 }
 
 fn load_worktrees(root: &Path) -> Result<Vec<WorktreeSummary>, CoreError> {
-    let output = run_git(
+    let output = git_path_output(
         root,
         &[
             "worktree".to_string(),
             "list".to_string(),
             "--porcelain".to_string(),
+            "-z".into(),
         ],
-    )?
-    .stdout;
+    )?;
     let canonical_root = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
     let mut worktrees = Vec::new();
 
-    for block in output.split("\n\n") {
+    for block in output.split("\0\0") {
         let mut path = None;
         let mut head_oid = None;
         let mut branch = None;
         let mut is_locked = false;
         let mut is_prunable = false;
 
-        for line in block.lines() {
+        for line in block.split('\0') {
             if let Some(value) = line.strip_prefix("worktree ") {
                 path = Some(value.to_string());
             } else if let Some(value) = line.strip_prefix("HEAD ") {
@@ -1452,37 +1501,55 @@ fn find_worktree(root: &Path, path: &str) -> Result<WorktreeSummary, CoreError> 
         .ok_or_else(|| CoreError::new("error.worktreeNotFound").argument("path", path))
 }
 
-fn worktree_removal_issue(worktree: &WorktreeSummary) -> Option<&'static str> {
-    if worktree.is_current {
-        Some("disabled.currentWorktree")
-    } else if worktree.is_locked {
-        Some("disabled.lockedWorktree")
-    } else if worktree.is_prunable {
-        Some("disabled.prunableWorktree")
-    } else if !is_clean(Path::new(&worktree.path)) {
-        Some("disabled.dirtyWorktree")
-    } else {
-        None
+fn local_file_issue(root: &Path) -> Result<Option<CoreError>, CoreError> {
+    // With no exclusion flags ls-files includes ignored files as well as ordinary
+    // untracked ones, independently of the user's status display preferences.
+    let output = run_git(
+        root,
+        &[
+            "ls-files".into(),
+            "--others".into(),
+            "-z".into(),
+            "--".into(),
+        ],
+    )?;
+    if !output.stderr.trim().is_empty() {
+        return Err(CoreError::new("error.localFilesUnreadable").details(output.stderr));
     }
+    let mut paths = output.stdout.split_terminator('\0');
+    let examples: Vec<_> = paths.by_ref().take(3).collect();
+    let count = examples.len() + paths.count();
+    Ok((count > 0).then(|| {
+        CoreError::new("error.worktreeLocalFiles")
+            .argument("count", count.to_string())
+            .argument("examples", examples.join(", "))
+    }))
 }
 
-fn worktree_delete_disabled_reason(
-    root: &Path,
-    path: &str,
-) -> Result<Option<&'static str>, CoreError> {
-    Ok(worktree_removal_issue(&find_worktree(root, path)?))
+fn worktree_removal_issue(worktree: &WorktreeSummary) -> Result<Option<CoreError>, CoreError> {
+    let path = Path::new(&worktree.path);
+    let key = if worktree.is_current {
+        "error.currentWorktree"
+    } else if worktree.is_locked {
+        "error.lockedWorktree"
+    } else if worktree.is_prunable {
+        "error.prunableWorktree"
+    } else {
+        if let Some(issue) = local_file_issue(path)? {
+            return Ok(Some(issue));
+        }
+        if is_clean_for_rebase(path) {
+            return Ok(None);
+        }
+        "error.dirtyWorktree"
+    };
+    Ok(Some(CoreError::new(key).argument("path", &worktree.path)))
 }
 
 fn worktree_deletion_plan(root: &Path, path: &str) -> Result<DeletionPlan, CoreError> {
     let worktree = find_worktree(root, path)?;
-    if let Some(issue) = worktree_removal_issue(&worktree) {
-        let error_key = match issue {
-            "disabled.currentWorktree" => "error.currentWorktree",
-            "disabled.lockedWorktree" => "error.lockedWorktree",
-            "disabled.prunableWorktree" => "error.prunableWorktree",
-            _ => "error.dirtyWorktree",
-        };
-        return Err(CoreError::new(error_key).argument("path", &worktree.path));
+    if let Some(issue) = worktree_removal_issue(&worktree)? {
+        return Err(issue);
     }
     let recovery_oid = worktree
         .head_oid
@@ -1549,8 +1616,34 @@ fn inspect_rebase_upstream(
 ) -> Result<RebaseUpstreamState, CoreError> {
     let (full_name, branch) = normalized_local_branch_name(root, name)?;
     let head_oid = resolve_ref_oid(root, &full_name)?;
-    let upstream = reference_upstream(root, &full_name);
-    let (ahead, behind) = reference_ahead_behind(root, &full_name, upstream.as_deref());
+    let upstream = run_git(
+        root,
+        &[
+            "for-each-ref".into(),
+            "--format=%(upstream)".into(),
+            full_name.clone(),
+        ],
+    )?
+    .stdout
+    .trim_end()
+    .to_owned();
+    let upstream = (!upstream.is_empty()).then_some(upstream);
+    let (ahead, behind) = match upstream.as_deref() {
+        Some(reference)
+            if git_succeeds(
+                root,
+                &[
+                    "show-ref".into(),
+                    "--verify".into(),
+                    "--quiet".into(),
+                    reference.into(),
+                ],
+            ) =>
+        {
+            checked_ahead_behind(root, &head_oid, reference)?
+        }
+        _ => (0, 0),
+    };
     let worktree_path = branch_rebase_worktree(root, &branch, requested_worktree)?;
     let tracked_state_is_clean = worktree_path.as_deref().is_none_or(is_clean_for_rebase);
     Ok(RebaseUpstreamState {
@@ -1590,28 +1683,82 @@ fn rebase_upstream_plan(
         full_branch_name: format!("refs/heads/{}", state.branch),
         upstream: upstream.clone(),
         arguments,
-        command_args: vec![
-            "-c".to_string(),
-            "rebase.updateRefs=false".to_string(),
-            "rebase".to_string(),
-            upstream,
-        ],
+        upstream_oid: resolve_ref_oid(root, &upstream)?,
         head_oid: state.head_oid,
+        worktree_identity: state
+            .worktree_path
+            .as_deref()
+            .map(|path| registered_worktree_identity(root, path))
+            .transpose()?,
         worktree_path: state.worktree_path,
     })
 }
 
-fn prepare_rebase_worktree(
-    root: &Path,
-    plan: &RebaseUpstreamPlan,
-) -> Result<RebaseExecutionWorktree, CoreError> {
-    if let Some(path) = plan.worktree_path.as_ref() {
-        return Ok(RebaseExecutionWorktree {
-            path: path.clone(),
-            temporary: false,
-        });
-    }
+fn git_dir(root: &Path) -> Result<PathBuf, CoreError> {
+    let path = git_path_output(root, &["rev-parse".into(), "--absolute-git-dir".into()])?;
+    Ok(PathBuf::from(path.strip_suffix('\n').unwrap_or(&path)))
+}
 
+fn common_git_dir(root: &Path) -> Result<PathBuf, CoreError> {
+    let path = git_path_output(
+        root,
+        &[
+            "rev-parse".into(),
+            "--path-format=absolute".into(),
+            "--git-common-dir".into(),
+        ],
+    )?;
+    Ok(PathBuf::from(path.strip_suffix('\n').unwrap_or(&path)))
+}
+
+fn registered_worktree_identity(root: &Path, worktree: &Path) -> Result<(u64, u64), CoreError> {
+    let common = common_git_dir(root)?.canonicalize()?;
+    let admin = git_dir(worktree)?.canonicalize()?;
+    if common_git_dir(worktree)?.canonicalize()? != common {
+        return Err(CoreError::new("error.commandStateChanged"));
+    }
+    if admin != common {
+        let backlink = std::fs::read_to_string(admin.join("gitdir"))?;
+        let gitfile = admin.join(backlink.strip_suffix('\n').unwrap_or(&backlink));
+        if gitfile.canonicalize()? != worktree.join(".git").canonicalize()? {
+            return Err(CoreError::new("error.commandStateChanged"));
+        }
+    }
+    let metadata = admin.metadata()?;
+    Ok((metadata.dev(), metadata.ino()))
+}
+
+fn ensure_idle_worktree(root: &Path) -> Result<(), CoreError> {
+    let dir = git_dir(root)?;
+    for marker in [
+        "MERGE_HEAD",
+        "rebase-apply",
+        "rebase-merge",
+        "CHERRY_PICK_HEAD",
+        "REVERT_HEAD",
+        "sequencer",
+        "BISECT_START",
+        "index.lock",
+    ] {
+        if dir.join(marker).try_exists()? {
+            return Err(CoreError::new("error.operationInProgress")
+                .argument("path", root.display().to_string()));
+        }
+    }
+    Ok(())
+}
+
+fn rebase_args(upstream: &str) -> Vec<String> {
+    vec![
+        "-c".into(),
+        "rebase.updateRefs=false".into(),
+        "rebase".into(),
+        "--no-autostash".into(),
+        upstream.into(),
+    ]
+}
+
+fn temporary_worktree() -> Result<PathBuf, CoreError> {
     let timestamp = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
@@ -1621,323 +1768,267 @@ fn prepare_rebase_worktree(
             "gitdeck-rebase-{}-{timestamp}-{attempt}",
             std::process::id()
         ));
-        if path.exists() {
-            continue;
+        match std::fs::create_dir(&path) {
+            Ok(()) => return Ok(path),
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(error) => return Err(error.into()),
         }
-        let worktree = RebaseExecutionWorktree {
-            path,
-            temporary: true,
-        };
-        if let Err(error) = run_git(
-            root,
-            &[
-                "worktree".to_string(),
-                "add".to_string(),
-                "--quiet".to_string(),
-                "--".to_string(),
-                worktree.path.to_string_lossy().into_owned(),
-                plan.branch.clone(),
-            ],
-        ) {
-            if let Err(cleanup_error) = cleanup_rebase_worktree(root, &worktree) {
-                return Err(CoreError::new("error.temporaryWorktreeCleanupFailed")
-                    .argument("path", worktree.path.to_string_lossy())
-                    .details(
-                        [error_diagnostic(&error), error_diagnostic(&cleanup_error)]
-                            .into_iter()
-                            .filter(|details| !details.is_empty())
-                            .collect::<Vec<_>>()
-                            .join("\n\n"),
-                    ));
-            }
-            return Err(error);
-        }
-        return Ok(worktree);
     }
-
     Err(CoreError::new("error.temporaryWorktreeUnavailable"))
 }
 
-fn cleanup_rebase_worktree(
-    root: &Path,
-    worktree: &RebaseExecutionWorktree,
-) -> Result<(), CoreError> {
-    if !worktree.temporary {
-        return Ok(());
+fn check_rebase_target(root: &Path, plan: &RebaseUpstreamPlan) -> Result<(), CoreError> {
+    let state =
+        inspect_rebase_upstream(root, &plan.full_branch_name, plan.worktree_path.as_deref())?;
+    if state.head_oid != plan.head_oid
+        || state.upstream.as_ref() != Some(&plan.upstream)
+        || state.worktree_path != plan.worktree_path
+        || !state.tracked_state_is_clean
+        || resolve_ref_oid(root, &plan.upstream)? != plan.upstream_oid
+    {
+        return Err(CoreError::new("error.commandStateChanged"));
     }
-    let registered = load_worktrees(root)?.into_iter().any(|candidate| {
-        let candidate_path = PathBuf::from(candidate.path);
-        candidate_path.canonicalize().unwrap_or(candidate_path)
-            == worktree
-                .path
-                .canonicalize()
-                .unwrap_or_else(|_| worktree.path.clone())
-    });
-    if !registered && !worktree.path.exists() {
-        return Ok(());
+    if let Some(path) = &plan.worktree_path {
+        if Some(registered_worktree_identity(root, path)?) != plan.worktree_identity {
+            return Err(CoreError::new("error.commandStateChanged"));
+        }
+        ensure_idle_worktree(path)?;
     }
-    if !registered {
-        return Err(CoreError::new("error.temporaryWorktreeCleanupFailed")
-            .argument("path", worktree.path.to_string_lossy()));
-    }
-    run_git(
-        root,
-        &[
-            "worktree".to_string(),
-            "remove".to_string(),
-            "--force".to_string(),
-            "--".to_string(),
-            worktree.path.to_string_lossy().into_owned(),
-        ],
-    )?;
     Ok(())
 }
 
-fn rebase_in_progress(root: &Path) -> bool {
-    ["rebase-merge", "rebase-apply"].into_iter().any(|name| {
-        try_git(
+// Prepare locks HEAD and its referent at the expected old value. A two-tree
+// checkout protects local edits and untracked paths. Closing stdin before
+// commit aborts the ref transaction if checkout or identity validation fails.
+fn install_rebased_head(
+    root: &Path,
+    plan: &RebaseUpstreamPlan,
+    new_oid: &str,
+) -> Result<(), CoreError> {
+    check_rebase_target(root, plan)?;
+    ensure_branch_unreserved(root, &plan.full_branch_name)?;
+    let Some(worktree) = &plan.worktree_path else {
+        run_git(
             root,
             &[
-                "rev-parse".to_string(),
-                "--git-path".to_string(),
-                name.to_string(),
-            ],
-        )
-        .filter(|path| !path.is_empty())
-        .is_some_and(|path| {
-            let path = PathBuf::from(path);
-            if path.is_absolute() {
-                path.exists()
-            } else {
-                root.join(path).exists()
-            }
-        })
-    })
-}
-
-fn rebase_is_restored(
-    repository_root: &Path,
-    worktree_root: &Path,
-    plan: &RebaseUpstreamPlan,
-) -> bool {
-    let branch_oid = try_git(
-        repository_root,
-        &[
-            "rev-parse".to_string(),
-            "--verify".to_string(),
-            plan.full_branch_name.clone(),
-        ],
-    );
-    let head_oid = try_git(
-        worktree_root,
-        &[
-            "rev-parse".to_string(),
-            "--verify".to_string(),
-            "HEAD".to_string(),
-        ],
-    );
-    let current_branch = try_git(
-        worktree_root,
-        &[
-            "symbolic-ref".to_string(),
-            "--quiet".to_string(),
-            "--short".to_string(),
-            "HEAD".to_string(),
-        ],
-    );
-    branch_oid.as_deref() == Some(plan.head_oid.as_str())
-        && head_oid.as_deref() == Some(plan.head_oid.as_str())
-        && current_branch.as_deref() == Some(plan.branch.as_str())
-        && !rebase_in_progress(worktree_root)
-}
-
-fn error_diagnostic(error: &CoreError) -> String {
-    [
-        error.arguments.get("command").map(String::as_str),
-        Some(error.details.as_str()),
-    ]
-    .into_iter()
-    .flatten()
-    .filter(|value| !value.trim().is_empty())
-    .collect::<Vec<_>>()
-    .join("\n")
-}
-
-fn rollback_rebase(
-    repository_root: &Path,
-    worktree: &RebaseExecutionWorktree,
-    plan: &RebaseUpstreamPlan,
-) -> Result<(), CoreError> {
-    let mut diagnostics = Vec::new();
-    if let Err(error) = run_git(
-        &worktree.path,
-        &["rebase".to_string(), "--abort".to_string()],
-    ) {
-        diagnostics.push(error_diagnostic(&error));
-    }
-    if rebase_is_restored(repository_root, &worktree.path, plan) {
-        return Ok(());
-    }
-
-    if let Err(error) = run_git(
-        &worktree.path,
-        &["rebase".to_string(), "--quit".to_string()],
-    ) {
-        diagnostics.push(error_diagnostic(&error));
-    }
-    if let Err(error) = run_git(
-        &worktree.path,
-        &[
-            "reset".to_string(),
-            "--hard".to_string(),
-            plan.head_oid.clone(),
-        ],
-    ) {
-        diagnostics.push(error_diagnostic(&error));
-    }
-    if rebase_is_restored(repository_root, &worktree.path, plan) {
-        return Ok(());
-    }
-
-    if worktree.temporary {
-        let current_oid = resolve_ref_oid(repository_root, &plan.full_branch_name)?;
-        if let Err(error) = run_git(
-            repository_root,
-            &[
-                "update-ref".to_string(),
+                "update-ref".into(),
+                "-m".into(),
+                "GitDeck rebase".into(),
                 plan.full_branch_name.clone(),
+                new_oid.into(),
                 plan.head_oid.clone(),
-                current_oid,
             ],
-        ) {
-            diagnostics.push(error_diagnostic(&error));
+        )?;
+        return Ok(());
+    };
+    let mut child = git_command(
+        worktree,
+        &[
+            "update-ref".into(),
+            "-m".into(),
+            "GitDeck rebase".into(),
+            "--stdin".into(),
+        ],
+    )
+    .stdin(Stdio::piped())
+    .stdout(Stdio::piped())
+    .stderr(Stdio::null())
+    .spawn()?;
+    let mut input = child.stdin.take().expect("piped stdin");
+    let mut output = BufReader::new(child.stdout.take().expect("piped stdout"));
+    let result = (|| {
+        writeln!(
+            input,
+            "start\nupdate HEAD {new_oid} {}\nprepare",
+            plan.head_oid
+        )?;
+        for expected in ["start: ok", "prepare: ok"] {
+            let mut reply = String::new();
+            output.read_line(&mut reply)?;
+            if reply.trim_end() != expected {
+                return Err(CoreError::new("error.commandStateChanged"));
+            }
         }
-        if resolve_ref_oid(repository_root, &plan.full_branch_name)? == plan.head_oid {
-            return Ok(());
+        if run_git(worktree, &["symbolic-ref".into(), "HEAD".into()])?
+            .stdout
+            .trim_end()
+            != plan.full_branch_name
+        {
+            return Err(CoreError::new("error.commandStateChanged"));
         }
+        ensure_idle_worktree(worktree)?;
+        if !is_clean_for_rebase(worktree) {
+            return Err(CoreError::new("error.cleanWorktreeRequired"));
+        }
+        run_git(
+            worktree,
+            &[
+                "read-tree".into(),
+                "-u".into(),
+                "-m".into(),
+                plan.head_oid.clone(),
+                new_oid.into(),
+            ],
+        )?;
+        writeln!(input, "commit")?;
+        Ok(())
+    })();
+    drop(input);
+    let status = child.wait()?;
+    result?;
+    if !status.success() {
+        return Err(CoreError::new("error.rebaseInstallIncomplete"));
     }
-
-    Err(CoreError::new("error.rebaseRollbackFailed").details(
-        diagnostics
-            .into_iter()
-            .filter(|details| !details.is_empty())
-            .collect::<Vec<_>>()
-            .join("\n\n"),
-    ))
+    Ok(())
 }
 
-fn rebase_transaction_error(
-    plan: &RebaseUpstreamPlan,
-    recovery_ref: &str,
-    operation_error: CoreError,
-    rollback_result: Result<(), CoreError>,
-    cleanup_result: Result<(), CoreError>,
-) -> CoreError {
-    let rollback_error = rollback_result.err();
-    let cleanup_error = cleanup_result.err();
-    let details = [
-        Some(&operation_error),
-        rollback_error.as_ref(),
-        cleanup_error.as_ref(),
-    ]
-    .into_iter()
-    .flatten()
-    .map(error_diagnostic)
-    .filter(|details| !details.is_empty())
-    .collect::<Vec<_>>()
-    .join("\n\n");
-    let key = if rollback_error.is_none() && cleanup_error.is_none() {
-        "error.rebaseRolledBack"
-    } else {
-        "error.rebaseRollbackFailed"
-    };
-    CoreError::new(key)
-        .argument("branch", &plan.branch)
-        .argument("upstream", &plan.upstream)
-        .argument("recovery", recovery_ref)
-        .details(details)
+// A detached linked tree does not inherit the user's per-worktree config or
+// onbranch includes. Resolve hooks and commit/signing settings at the source.
+fn replay_settings(source: &Path) -> Result<Vec<String>, CoreError> {
+    let hooks = git_path_output(
+        source,
+        &[
+            "rev-parse".into(),
+            "--path-format=absolute".into(),
+            "--git-path".into(),
+            "hooks".into(),
+        ],
+    )?;
+    let mut options = vec![
+        "-c".into(),
+        format!(
+            "core.hooksPath={}",
+            hooks.strip_suffix('\n').unwrap_or(&hooks)
+        ),
+    ];
+    let config = git_path_output(
+        source,
+        &[
+            "config".into(),
+            "--null".into(),
+            "--list".into(),
+            "--includes".into(),
+        ],
+    )?;
+    for entry in config.split_terminator('\0') {
+        let (key, value) = entry.split_once('\n').unwrap_or((entry, "true"));
+        if key.starts_with("user.")
+            || key.starts_with("gpg.")
+            || key == "commit.gpgsign"
+            || key.starts_with("author.")
+            || key.starts_with("committer.")
+        {
+            options.extend(["-c".into(), format!("{key}={value}")]);
+        }
+    }
+    Ok(options)
 }
 
 fn execute_rebase_upstream_plan(
     root: &Path,
     plan: &RebaseUpstreamPlan,
 ) -> Result<(GitOutput, String), CoreError> {
-    let worktree = prepare_rebase_worktree(root, plan)?;
-    let refreshed = rebase_upstream_plan(root, &plan.branch, Some(&worktree.path));
-    let refreshed = match refreshed {
-        Ok(refreshed)
-            if refreshed.head_oid == plan.head_oid && refreshed.upstream == plan.upstream =>
-        {
-            refreshed
+    check_rebase_target(root, plan)?;
+    let settings = replay_settings(plan.worktree_path.as_deref().unwrap_or(root))?;
+    let replay_git = |cwd: &Path, args: &[String]| -> Result<GitOutput, CoreError> {
+        let output = git_command(cwd, &settings).args(args).output()?;
+        check_git_output(cwd, args, output).map(|output| output_text(&output))
+    };
+    let recovery = create_recovery_ref(root, &plan.head_oid)?;
+    let temp = temporary_worktree().map_err(|mut error| {
+        error.details.push_str(&format!("\n{recovery}"));
+        error
+    })?;
+    let path = temp.to_string_lossy().into_owned();
+    let preserve = |error: CoreError| {
+        let mut failure = CoreError::new("error.rebasePreserved");
+        failure.arguments = error.arguments;
+        failure
+            .argument("reasonKey", error.key)
+            .argument("path", &path)
+            .argument("recovery", &recovery)
+            .details(error.details)
+    };
+    replay_git(
+        root,
+        &[
+            "worktree".into(),
+            "add".into(),
+            "--detach".into(),
+            "--".into(),
+            path.clone(),
+            plan.head_oid.clone(),
+        ],
+    )
+    .map_err(preserve)?;
+    let cleanup = || -> Result<(), CoreError> {
+        ensure_idle_worktree(&temp)?;
+        if git_succeeds(&temp, &["symbolic-ref".into(), "-q".into(), "HEAD".into()]) {
+            return Err(CoreError::new("error.commandStateChanged"));
         }
-        Ok(_) => {
-            cleanup_rebase_worktree(root, &worktree)?;
-            return Err(CoreError::new("error.rebaseStateChanged")
+        if let Some(issue) = local_file_issue(&temp)? {
+            return Err(issue);
+        }
+        run_git(
+            root,
+            &[
+                "worktree".into(),
+                "remove".into(),
+                "--".into(),
+                path.clone(),
+            ],
+        )?;
+        Ok(())
+    };
+    let output = match replay_git(&temp, &rebase_args(&plan.upstream_oid)) {
+        Ok(output) => output,
+        Err(error) => {
+            // A detached sandbox owns the conflict. Preserve it on ambiguity,
+            // including hook-created files or edits to Git's conflict result.
+            let state = git_dir(&temp).map_err(preserve)?.join("rebase-merge");
+            let matches = |file: &str, expected: &str| {
+                std::fs::read_to_string(state.join(file))
+                    .is_ok_and(|text| text.trim_end() == expected)
+            };
+            if matches("orig-head", &plan.head_oid)
+                && matches("onto", &plan.upstream_oid)
+                && matches("head-name", "detached HEAD")
+                && local_file_issue(&temp).map_err(preserve)?.is_none()
+                && git_succeeds(
+                    &temp,
+                    &[
+                        "diff".into(),
+                        "--quiet".into(),
+                        "AUTO_MERGE".into(),
+                        "--".into(),
+                    ],
+                )
+                && !git_succeeds(&temp, &["symbolic-ref".into(), "-q".into(), "HEAD".into()])
+            {
+                replay_git(&temp, &["rebase".into(), "--abort".into()]).map_err(preserve)?;
+            }
+            cleanup().map_err(preserve)?;
+            return Err(CoreError::new("error.rebaseRolledBack")
                 .argument("branch", &plan.branch)
-                .argument("upstream", &plan.upstream));
-        }
-        Err(error) => {
-            let cleanup_result = cleanup_rebase_worktree(root, &worktree);
-            if let Err(cleanup_error) = cleanup_result {
-                return Err(CoreError::new("error.temporaryWorktreeCleanupFailed")
-                    .argument("path", worktree.path.to_string_lossy())
-                    .details(
-                        [error_diagnostic(&error), error_diagnostic(&cleanup_error)]
-                            .into_iter()
-                            .filter(|details| !details.is_empty())
-                            .collect::<Vec<_>>()
-                            .join("\n\n"),
-                    ));
-            }
-            return Err(error);
+                .argument("upstream", &plan.upstream)
+                .argument("recovery", &recovery)
+                .details(error.details));
         }
     };
-    let recovery_ref = match create_recovery_ref(root, &refreshed.head_oid) {
-        Ok(recovery_ref) => recovery_ref,
-        Err(error) => {
-            let cleanup_result = cleanup_rebase_worktree(root, &worktree);
-            if let Err(cleanup_error) = cleanup_result {
-                return Err(CoreError::new("error.temporaryWorktreeCleanupFailed")
-                    .argument("path", worktree.path.to_string_lossy())
-                    .details(
-                        [error_diagnostic(&error), error_diagnostic(&cleanup_error)]
-                            .into_iter()
-                            .filter(|details| !details.is_empty())
-                            .collect::<Vec<_>>()
-                            .join("\n\n"),
-                    ));
-            }
-            return Err(error);
-        }
-    };
-
-    match run_git(&worktree.path, &refreshed.command_args) {
-        Ok(output) => match cleanup_rebase_worktree(root, &worktree) {
-            Ok(()) => Ok((output, recovery_ref)),
-            Err(operation_error) => {
-                let rollback_result = rollback_rebase(root, &worktree, &refreshed);
-                let cleanup_result = cleanup_rebase_worktree(root, &worktree);
-                Err(rebase_transaction_error(
-                    &refreshed,
-                    &recovery_ref,
-                    operation_error,
-                    rollback_result,
-                    cleanup_result,
-                ))
-            }
-        },
-        Err(operation_error) => {
-            let rollback_result = rollback_rebase(root, &worktree, &refreshed);
-            let cleanup_result = cleanup_rebase_worktree(root, &worktree);
-            Err(rebase_transaction_error(
-                &refreshed,
-                &recovery_ref,
-                operation_error,
-                rollback_result,
-                cleanup_result,
-            ))
-        }
+    ensure_idle_worktree(&temp).map_err(preserve)?;
+    if !is_clean_for_rebase(&temp)
+        || git_succeeds(&temp, &["symbolic-ref".into(), "-q".into(), "HEAD".into()])
+    {
+        return Err(preserve(CoreError::new("error.commandStateChanged")));
     }
+    let new_oid = resolve_ref_oid(&temp, "HEAD").map_err(preserve)?;
+    install_rebased_head(root, plan, &new_oid).map_err(preserve)?;
+    cleanup().map_err(|error| {
+        let mut failure = preserve(error);
+        failure.key = "error.rebaseCleanupAfterSuccess".into();
+        failure.argument("branch", &plan.branch)
+    })?;
+    Ok((output, recovery))
 }
 
 fn remote_upstream(root: &Path, full_branch_name: &str) -> Result<RemoteUpstream, CoreError> {
@@ -1996,28 +2087,38 @@ fn fetch_rebase_upstream_plan(root: &Path) -> Result<FetchRebaseUpstreamPlan, Co
         &[
             "symbolic-ref".to_string(),
             "--quiet".to_string(),
-            "--short".to_string(),
             "HEAD".to_string(),
         ],
     )
     .filter(|value| !value.is_empty())
     .ok_or_else(|| CoreError::new("error.currentBranchRequired"))?;
-    let (full_branch_name, _) = normalized_local_branch_name(root, &branch)?;
-    let state = inspect_rebase_upstream(root, &full_branch_name, Some(root))?;
-    if !state.tracked_state_is_clean {
+    let (full_branch_name, branch) = normalized_local_branch_name(root, &branch)?;
+    if !is_clean_for_rebase(root) {
         return Err(CoreError::new("error.cleanWorktreeRequired"));
     }
+    let head_oid = resolve_ref_oid(root, &full_branch_name)?;
     let upstream = remote_upstream(root, &full_branch_name)?;
-
+    let upstream_oid = try_git(
+        root,
+        &[
+            "rev-parse".into(),
+            "--verify".into(),
+            upstream.full_name.clone(),
+        ],
+    );
+    let (ahead, behind) = match &upstream_oid {
+        Some(oid) => checked_ahead_behind(root, &head_oid, oid)?,
+        None => (0, 0),
+    };
     let mut arguments = BTreeMap::new();
-    arguments.insert("branch".to_string(), state.branch.clone());
+    arguments.insert("branch".to_string(), branch.clone());
     arguments.insert("upstream".to_string(), upstream.short_name.clone());
     arguments.insert("remote".to_string(), upstream.remote.clone());
-    arguments.insert("ahead".to_string(), state.ahead.to_string());
-    arguments.insert("behind".to_string(), state.behind.to_string());
+    arguments.insert("ahead".to_string(), ahead.to_string());
+    arguments.insert("behind".to_string(), behind.to_string());
 
     Ok(FetchRebaseUpstreamPlan {
-        branch: state.branch,
+        branch,
         upstream: upstream.full_name.clone(),
         remote: upstream.remote.clone(),
         remote_ref: upstream.remote_ref.clone(),
@@ -2030,9 +2131,10 @@ fn fetch_rebase_upstream_plan(root: &Path) -> Result<FetchRebaseUpstreamPlan, Co
             upstream.remote,
             format!("+{}:{}", upstream.remote_ref, upstream.full_name),
         ],
-        rebase_args: vec!["rebase".to_string(), upstream.full_name],
-        head_oid: state.head_oid,
-        behind: state.behind,
+
+        head_oid,
+        upstream_oid,
+        behind,
     })
 }
 
@@ -2059,6 +2161,81 @@ fn local_branch_deletion_issue(root: &Path, name: &str) -> Result<Option<&'stati
     Ok(None)
 }
 
+// Git also reserves branches while rebase or bisect has detached HEAD. Check
+// all administrative directories, including registered but unavailable trees.
+fn ensure_branch_unreserved(root: &Path, full_name: &str) -> Result<(), CoreError> {
+    let common = common_git_dir(root)?;
+    let mut dirs = vec![common.clone()];
+    let linked = common.join("worktrees");
+    if linked.try_exists()? {
+        for entry in std::fs::read_dir(linked)? {
+            dirs.push(entry?.path());
+        }
+    }
+    let short = full_name.strip_prefix("refs/heads/").unwrap_or(full_name);
+    for dir in dirs {
+        for marker in [
+            "rebase-merge/head-name",
+            "rebase-apply/head-name",
+            "rebase-merge/update-refs",
+            "BISECT_START",
+        ] {
+            match std::fs::read_to_string(dir.join(marker)) {
+                Ok(content)
+                    if content.lines().any(|line| {
+                        line == full_name || (marker == "BISECT_START" && line == short)
+                    }) =>
+                {
+                    return Err(
+                        CoreError::new("error.branchCheckedOutInWorktree").argument("name", short)
+                    );
+                }
+                Ok(_) => (),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
+                Err(e) => return Err(e.into()),
+            }
+        }
+    }
+    Ok(())
+}
+
+fn remove_deleted_branch_config(root: &Path, branch: &str) -> Result<(), CoreError> {
+    let section = format!("branch.{branch}");
+    let keys = run_git(
+        root,
+        &[
+            "config".into(),
+            "--local".into(),
+            "--null".into(),
+            "--name-only".into(),
+            "--list".into(),
+        ],
+    )?;
+    if keys.stdout.split_terminator('\0').any(|key| {
+        key.rsplit_once('.')
+            .is_some_and(|(name, _)| name == section)
+    }) && !git_succeeds(
+        root,
+        &[
+            "show-ref".into(),
+            "--verify".into(),
+            "--quiet".into(),
+            format!("refs/heads/{branch}"),
+        ],
+    ) {
+        run_git(
+            root,
+            &[
+                "config".into(),
+                "--local".into(),
+                "--remove-section".into(),
+                section,
+            ],
+        )?;
+    }
+    Ok(())
+}
+
 fn local_branch_deletion_plan(root: &Path, name: &str) -> Result<DeletionPlan, CoreError> {
     let (full_name, short_name) = normalized_local_branch_name(root, name)?;
     let recovery_oid = resolve_ref_oid(root, &full_name)?;
@@ -2070,15 +2247,31 @@ fn local_branch_deletion_plan(root: &Path, name: &str) -> Result<DeletionPlan, C
         };
         return Err(CoreError::new(error_key).argument("name", short_name));
     }
+    ensure_branch_unreserved(root, &full_name)?;
+    let upstream = reference_upstream(root, &full_name);
+    let merged_into = resolve_ref_oid(root, upstream.as_deref().unwrap_or("HEAD"))?;
+    if !git_succeeds(
+        root,
+        &[
+            "merge-base".into(),
+            "--is-ancestor".into(),
+            recovery_oid.clone(),
+            merged_into.clone(),
+        ],
+    ) {
+        return Err(CoreError::new("error.unmergedBranch").argument("name", short_name));
+    }
     let mut arguments = BTreeMap::new();
-    arguments.insert("name".to_string(), short_name.clone());
+    arguments.insert("name".into(), short_name);
+    arguments.insert("mergedInto".into(), merged_into);
     Ok(DeletionPlan {
         arguments,
         command_args: vec![
-            "branch".to_string(),
-            "--delete".to_string(),
-            "--".to_string(),
-            short_name,
+            "update-ref".into(),
+            "--no-deref".into(),
+            "-d".into(),
+            full_name,
+            recovery_oid.clone(),
         ],
         recovery_oid,
     })
@@ -2103,10 +2296,11 @@ fn tag_deletion_plan(root: &Path, name: &str) -> Result<DeletionPlan, CoreError>
     Ok(DeletionPlan {
         arguments,
         command_args: vec![
-            "tag".to_string(),
-            "--delete".to_string(),
-            "--".to_string(),
-            short_name,
+            "update-ref".into(),
+            "--no-deref".into(),
+            "-d".into(),
+            full_name,
+            recovery_oid.clone(),
         ],
         recovery_oid,
     })
@@ -2137,16 +2331,17 @@ fn remote_branch_deletion_plan(root: &Path, name: &str) -> Result<DeletionPlan, 
     let mut arguments = BTreeMap::new();
     arguments.insert("remote".to_string(), remote.to_string());
     arguments.insert("branch".to_string(), branch.to_string());
+    let mut command_args = single_branch_push_args(remote);
+    command_args.extend([
+        format!("--force-with-lease={remote_ref}:{recovery_oid}"),
+        "--delete".into(),
+        "--".into(),
+        remote.into(),
+        remote_ref,
+    ]);
     Ok(DeletionPlan {
         arguments,
-        command_args: vec![
-            "push".to_string(),
-            format!("--force-with-lease={remote_ref}:{recovery_oid}"),
-            "--delete".to_string(),
-            "--".to_string(),
-            remote.to_string(),
-            branch.to_string(),
-        ],
+        command_args,
         recovery_oid,
     })
 }
@@ -2188,6 +2383,7 @@ fn descriptor(
         risk: risk.to_string(),
         enabled,
         disabled_reason_key: disabled_reason_key.map(str::to_string),
+        disabled_reason_arguments: BTreeMap::new(),
     }
 }
 
@@ -2349,7 +2545,7 @@ fn available_commands(
                 .as_deref()
                 .ok_or_else(|| CoreError::new("error.missingArgument").argument("name", "path"))?;
             let worktree = find_worktree(&root, path)?;
-            let disabled_reason = worktree_delete_disabled_reason(&root, path)?;
+            let deletion_issue = worktree_removal_issue(&worktree)?;
             commands.push(descriptor("openWorktree", "inspect", "normal", true, None));
             let rebase_disabled_reason = if let Some(branch) = worktree.branch.as_deref() {
                 inspect_rebase_upstream(&root, branch, Some(Path::new(path)))?.disabled_reason()
@@ -2363,13 +2559,17 @@ fn available_commands(
                 rebase_disabled_reason.is_none(),
                 rebase_disabled_reason,
             ));
-            commands.push(descriptor(
+            let mut deletion = descriptor(
                 "deleteWorktree",
                 "delete",
                 "destructive",
-                disabled_reason.is_none(),
-                disabled_reason,
-            ));
+                deletion_issue.is_none(),
+                deletion_issue.as_ref().map(|issue| issue.key.as_str()),
+            );
+            if let Some(issue) = deletion_issue {
+                deletion.disabled_reason_arguments = issue.arguments;
+            }
+            commands.push(deletion);
         }
         _ => {}
     }
@@ -2402,123 +2602,163 @@ fn command_metadata(id: &str) -> Result<CommandDescriptor, CoreError> {
     Ok(descriptor(id, group, risk, true, None))
 }
 
-fn preview_command(path: &str, request: &CommandRequest) -> Result<CommandPreview, CoreError> {
-    let root = repository_root(path)?;
+fn single_branch_push_args(remote: &str) -> Vec<String> {
+    vec![
+        "-c".into(),
+        format!("remote.{remote}.mirror=false"),
+        "push".into(),
+        "--no-follow-tags".into(),
+        "--recurse-submodules=no".into(),
+    ]
+}
+
+fn remote_endpoint(root: &Path, remote: &str, for_push: bool) -> Result<u64, CoreError> {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    let mut args = vec!["remote".into(), "get-url".into()];
+    if for_push {
+        args.extend(["--push".into(), "--all".into()]);
+    }
+    args.extend(["--".into(), remote.into()]);
+    let urls = run_git(root, &args)?.stdout;
+    if urls.lines().count() != 1 {
+        return Err(CoreError::new("error.ambiguousPushEndpoint").argument("remote", remote));
+    }
+    // Bind the effective endpoint without exposing credential-bearing URLs in the receipt.
+    let mut hash = DefaultHasher::new();
+    urls.hash(&mut hash);
+    Ok(hash.finish())
+}
+
+fn prepare_command(root: &Path, request: &CommandRequest) -> Result<PreparedCommand, CoreError> {
+    let dir_stat = git_dir(root)?.metadata()?;
+    let branch = try_git(
+        root,
+        &["symbolic-ref".into(), "--quiet".into(), "HEAD".into()],
+    );
+    let head = try_git(
+        root,
+        &["rev-parse".into(), "--verify".into(), "HEAD".into()],
+    );
+    let mut worktree_identity = None;
+    let mut target_oid = None;
+    let mut endpoint = None;
     let metadata = command_metadata(&request.command)?;
     let mut arguments = BTreeMap::new();
     let mut command_lines = Vec::new();
     let mut warnings = Vec::new();
     let mut confirmation_count = 0;
 
-    match request.command.as_str() {
+    let action = match request.command.as_str() {
         "fetch" => {
             let mut args = vec!["fetch".to_string(), "--prune".to_string()];
             if let Some(remote) = request.remote.as_deref().filter(|value| !value.is_empty()) {
+                args.push("--".into());
                 args.push(remote.to_string());
                 arguments.insert("remote".to_string(), remote.to_string());
             }
-            command_lines.push(display_git_command(&root, &args));
+            command_lines.push(display_git_command(root, &args));
+            CommandAction::Git(args)
         }
         "fetchRebaseUpstream" => {
-            let plan = fetch_rebase_upstream_plan(&root)?;
-            command_lines.push(display_git_command(&root, &plan.fetch_args));
-            command_lines.push(display_git_command(&root, &plan.rebase_args));
-            warnings.push(localized_message(
-                "warning.fetchRebaseState",
-                [
-                    (
-                        "ahead",
-                        plan.arguments.get("ahead").cloned().unwrap_or_default(),
-                    ),
-                    (
-                        "behind",
-                        plan.arguments.get("behind").cloned().unwrap_or_default(),
-                    ),
-                ],
+            let plan = fetch_rebase_upstream_plan(root)?;
+            ensure_idle_worktree(root)?;
+            endpoint = Some(remote_endpoint(root, &plan.remote, false)?);
+            command_lines.push(display_git_command(root, &plan.fetch_args));
+            command_lines.push(display_git_command(
+                Path::new("<temporary-worktree>"),
+                &rebase_args(&plan.upstream),
             ));
-            arguments = plan.arguments;
+            warnings.push(LocalizedMessage {
+                key: "warning.fetchRebaseState".into(),
+                arguments: plan.arguments.clone(),
+            });
+            arguments = plan.arguments.clone();
             confirmation_count = 1;
+            CommandAction::FetchRebase(plan)
         }
         "rebaseUpstream" => {
             let branch = required(request.branch.as_deref(), "branch")?;
-            let plan = rebase_upstream_plan(&root, branch, request.path.as_deref().map(Path::new))?;
-            let execution_root = plan
-                .worktree_path
-                .as_deref()
-                .unwrap_or_else(|| Path::new("<temporary-worktree>"));
-            if plan.worktree_path.is_none() {
-                command_lines.push(display_git_command(
-                    &root,
-                    &[
-                        "worktree".to_string(),
-                        "add".to_string(),
-                        "--quiet".to_string(),
-                        "--".to_string(),
-                        execution_root.to_string_lossy().into_owned(),
-                        plan.branch.clone(),
-                    ],
-                ));
+            let plan = rebase_upstream_plan(root, branch, request.path.as_deref().map(Path::new))?;
+            if let Some(path) = &plan.worktree_path {
+                ensure_idle_worktree(path)?;
             }
-            command_lines.push(display_git_command(execution_root, &plan.command_args));
-            if plan.worktree_path.is_none() {
-                command_lines.push(display_git_command(
-                    &root,
-                    &[
-                        "worktree".to_string(),
-                        "remove".to_string(),
-                        "--force".to_string(),
-                        "--".to_string(),
-                        execution_root.to_string_lossy().into_owned(),
-                    ],
-                ));
-            }
-            warnings.push(localized_message(
-                "warning.rebaseState",
-                [
-                    (
-                        "ahead",
-                        plan.arguments.get("ahead").cloned().unwrap_or_default(),
-                    ),
-                    (
-                        "behind",
-                        plan.arguments.get("behind").cloned().unwrap_or_default(),
-                    ),
-                ],
+            command_lines.push(display_git_command(
+                Path::new("<temporary-worktree>"),
+                &rebase_args(&plan.upstream_oid),
             ));
-            arguments = plan.arguments;
+            warnings.push(LocalizedMessage {
+                key: "warning.rebaseState".into(),
+                arguments: plan.arguments.clone(),
+            });
+            arguments = plan.arguments.clone();
+            confirmation_count = 1;
+            CommandAction::Rebase(plan)
         }
         "push" | "forcePushWithLease" => {
-            let upstream = try_git(
-                &root,
-                &[
-                    "rev-parse".to_string(),
-                    "--abbrev-ref".to_string(),
-                    "--symbolic-full-name".to_string(),
-                    "@{upstream}".to_string(),
-                ],
-            )
-            .filter(|value| !value.is_empty())
-            .ok_or_else(|| CoreError::new("error.noUpstream"))?;
-            let (ahead, behind) = ahead_behind(&root, Some(&upstream));
-            arguments.insert("upstream".to_string(), upstream);
-            arguments.insert("ahead".to_string(), ahead.to_string());
-            arguments.insert("behind".to_string(), behind.to_string());
-            let args = if request.command == "forcePushWithLease" {
-                vec!["push".to_string(), "--force-with-lease".to_string()]
-            } else {
-                vec!["push".to_string()]
-            };
-            command_lines.push(display_git_command(&root, &args));
+            let source = branch
+                .as_deref()
+                .ok_or_else(|| CoreError::new("error.currentBranchRequired"))?;
+            if request
+                .branch
+                .as_deref()
+                .is_some_and(|selected| selected != source)
+            {
+                return Err(CoreError::new("error.commandStateChanged"));
+            }
+            let upstream = remote_upstream(root, source)?;
+            let source_oid = head
+                .as_deref()
+                .ok_or_else(|| CoreError::new("error.noHead"))?;
+            let expected = resolve_ref_oid(root, &upstream.full_name)?;
+            endpoint = Some(remote_endpoint(root, &upstream.remote, true)?);
+            let (ahead, behind) = checked_ahead_behind(root, source_oid, &expected)?;
+            arguments.insert("source".into(), source.into());
+            arguments.insert("upstream".into(), upstream.short_name);
+            arguments.insert("remote".into(), upstream.remote.clone());
+            arguments.insert("destination".into(), upstream.remote_ref.clone());
+            arguments.insert("expected".into(), expected.clone());
+            let mut args = single_branch_push_args(&upstream.remote);
+            if request.command == "push"
+                && !git_succeeds(
+                    root,
+                    &[
+                        "merge-base".into(),
+                        "--is-ancestor".into(),
+                        expected.clone(),
+                        source_oid.into(),
+                    ],
+                )
+            {
+                return Err(CoreError::new("error.pushNeedsFastForward"));
+            }
+            if request.command == "forcePushWithLease" {
+                args.push(format!(
+                    "--force-with-lease={}:{}",
+                    upstream.remote_ref, expected
+                ));
+            }
+            args.extend([
+                "--".into(),
+                upstream.remote,
+                format!("{source_oid}:{}", upstream.remote_ref),
+            ]);
+            warnings.push(LocalizedMessage {
+                key: "warning.pushTarget".into(),
+                arguments: arguments.clone(),
+            });
+            target_oid = Some(expected);
+            command_lines.push(display_git_command(root, &args));
             warnings.push(localized_message(
                 "warning.pushState",
                 [("ahead", ahead.to_string()), ("behind", behind.to_string())],
             ));
             confirmation_count = 1;
+            CommandAction::Git(args)
         }
         "cherryPick" | "revert" => {
             let oid = required(request.oid.as_deref(), "oid")?;
-            validate_oid(&root, oid)?;
-            arguments.insert("oid".to_string(), short_oid(oid));
+            let oid = resolve_commit_oid(root, oid)?;
+            arguments.insert("oid".to_string(), short_oid(&oid));
             let args = if request.command == "cherryPick" {
                 vec!["cherry-pick".to_string(), oid.to_string()]
             } else {
@@ -2528,374 +2768,268 @@ fn preview_command(path: &str, request: &CommandRequest) -> Result<CommandPrevie
                     oid.to_string(),
                 ]
             };
-            command_lines.push(display_git_command(&root, &args));
+            command_lines.push(display_git_command(root, &args));
             confirmation_count = 1;
+            CommandAction::Git(args)
         }
         "createBranch" => {
             let name = required(request.name.as_deref(), "name")?;
-            validate_branch_name(&root, name)?;
-            let start = request.start_point.as_deref().unwrap_or("HEAD");
+            validate_branch_name(root, name)?;
+            let start = resolve_commit_oid(root, request.start_point.as_deref().unwrap_or("HEAD"))?;
             arguments.insert("name".to_string(), name.to_string());
-            arguments.insert("start".to_string(), short_oid(start));
-            command_lines.push(display_git_command(
-                &root,
-                &[
-                    "branch".to_string(),
-                    "--".to_string(),
-                    name.to_string(),
-                    start.to_string(),
-                ],
-            ));
+            arguments.insert("start".to_string(), short_oid(&start));
+            let args = vec![
+                "branch".to_string(),
+                "--".to_string(),
+                name.to_string(),
+                start.to_string(),
+            ];
+            command_lines.push(display_git_command(root, &args));
+            CommandAction::Git(args)
         }
         "createWorktree" => {
             let name = required(request.name.as_deref(), "name")?;
             let path = required(request.path.as_deref(), "path")?;
-            validate_branch_name(&root, name)?;
-            let start = request.start_point.as_deref().unwrap_or("HEAD");
+            validate_branch_name(root, name)?;
+            let start = resolve_commit_oid(root, request.start_point.as_deref().unwrap_or("HEAD"))?;
             arguments.insert("name".to_string(), name.to_string());
             arguments.insert("path".to_string(), path.to_string());
-            command_lines.push(display_git_command(
-                &root,
-                &[
-                    "worktree".to_string(),
-                    "add".to_string(),
-                    "-b".to_string(),
-                    name.to_string(),
-                    "--".to_string(),
-                    path.to_string(),
-                    start.to_string(),
-                ],
-            ));
+            let args = vec![
+                "worktree".to_string(),
+                "add".to_string(),
+                "-b".to_string(),
+                name.to_string(),
+                "--".to_string(),
+                path.to_string(),
+                start.to_string(),
+            ];
+            command_lines.push(display_git_command(root, &args));
+            CommandAction::Git(args)
         }
         "createWorktreeForBranch" => {
             let branch = required(request.branch.as_deref(), "branch")?;
+            let (full_name, _) = normalized_local_branch_name(root, branch)?;
+            target_oid = Some(resolve_ref_oid(root, &full_name)?);
             let path = required(request.path.as_deref(), "path")?;
             arguments.insert("branch".to_string(), branch.to_string());
             arguments.insert("path".to_string(), path.to_string());
-            command_lines.push(display_git_command(
-                &root,
-                &[
-                    "worktree".to_string(),
-                    "add".to_string(),
-                    "--".to_string(),
-                    path.to_string(),
-                    branch.to_string(),
-                ],
-            ));
+            let args = vec![
+                "worktree".to_string(),
+                "add".to_string(),
+                "--".to_string(),
+                path.to_string(),
+                branch.to_string(),
+            ];
+            command_lines.push(display_git_command(root, &args));
+            CommandAction::Git(args)
         }
         "switchBranch" => {
             let branch = required(request.branch.as_deref(), "branch")?;
+            let (full_name, _) = normalized_local_branch_name(root, branch)?;
+            target_oid = Some(resolve_ref_oid(root, &full_name)?);
             arguments.insert("branch".to_string(), branch.to_string());
-            command_lines.push(display_git_command(
-                &root,
-                &["switch".to_string(), "--".to_string(), branch.to_string()],
-            ));
+            let args = vec!["switch".to_string(), "--".to_string(), branch.to_string()];
+            command_lines.push(display_git_command(root, &args));
+            CommandAction::Git(args)
         }
         "setUpstream" => {
             let branch = required(request.branch.as_deref(), "branch")?;
+            let (full_name, _) = normalized_local_branch_name(root, branch)?;
+            target_oid = Some(resolve_ref_oid(root, &full_name)?);
             let upstream = required(request.upstream.as_deref(), "upstream")?;
+            arguments.insert("upstreamOid".into(), resolve_commit_oid(root, upstream)?);
             arguments.insert("branch".to_string(), branch.to_string());
             arguments.insert("upstream".to_string(), upstream.to_string());
-            command_lines.push(display_git_command(
-                &root,
-                &[
-                    "branch".to_string(),
-                    format!("--set-upstream-to={upstream}"),
-                    branch.to_string(),
-                ],
-            ));
+            let args = vec![
+                "branch".to_string(),
+                format!("--set-upstream-to={upstream}"),
+                branch.to_string(),
+            ];
+            command_lines.push(display_git_command(root, &args));
+            CommandAction::Git(args)
         }
         "trackRemoteBranch" => {
             let name = required(request.name.as_deref(), "name")?;
             let upstream = required(request.upstream.as_deref(), "upstream")?;
-            validate_branch_name(&root, name)?;
+            arguments.insert("upstreamOid".into(), resolve_commit_oid(root, upstream)?);
+            validate_branch_name(root, name)?;
             arguments.insert("name".to_string(), name.to_string());
             arguments.insert("upstream".to_string(), upstream.to_string());
-            command_lines.push(display_git_command(
-                &root,
-                &[
-                    "branch".to_string(),
-                    "--track".to_string(),
-                    name.to_string(),
-                    upstream.to_string(),
-                ],
-            ));
+            let args = vec![
+                "branch".to_string(),
+                "--track".to_string(),
+                name.to_string(),
+                upstream.to_string(),
+            ];
+            command_lines.push(display_git_command(root, &args));
+            CommandAction::Git(args)
         }
         "removeLatestKeepChanges" => {
             let oid = required(request.oid.as_deref(), "oid")?;
-            ensure_latest_rewrite(&root, oid)?;
-            let parent = parent_oid(&root, oid)
+            ensure_latest_rewrite(root, oid)?;
+            let parent = parent_oid(root, oid)
                 .ok_or_else(|| CoreError::new("error.parentRequired").argument("oid", oid))?;
             arguments.insert("oid".to_string(), short_oid(oid));
             arguments.insert("parent".to_string(), short_oid(&parent));
-            command_lines.push(display_git_command(
-                &root,
-                &["reset".to_string(), "--mixed".to_string(), parent.clone()],
-            ));
-            if is_published(&root, oid) {
+            let args = vec!["reset".to_string(), "--mixed".to_string(), parent.clone()];
+            command_lines.push(display_git_command(root, &args));
+            if is_published(root, oid) {
                 warnings.push(localized_message("warning.publishedRewrite", []));
             }
             confirmation_count = 1;
+            CommandAction::Rewrite {
+                args,
+                head: oid.into(),
+            }
         }
         "squashSelected" => {
-            let plan = squash_plan(&root, request)?;
-            command_lines.push(display_git_command(&root, &plan.reset_args));
-            command_lines.push(display_git_command(&root, &plan.commit_args));
+            let plan = squash_plan(root, request)?;
+            command_lines.push(display_git_command(root, &plan.reset_args));
+            command_lines.push(display_git_command(root, &plan.commit_args));
             if plan.published {
                 warnings.push(localized_message("warning.publishedRewrite", []));
             }
-            arguments = plan.arguments;
+            arguments = plan.arguments.clone();
             confirmation_count = 1;
+            CommandAction::Squash(plan)
         }
         "deleteWorktree" | "deleteLocalBranch" | "deleteTag" | "deleteRemoteBranch" => {
-            let plan = deletion_plan(&root, request)?;
-            command_lines.push(display_git_command(&root, &plan.command_args));
-            arguments = plan.arguments;
+            let plan = deletion_plan(root, request)?;
+            if let Some(path) = plan.arguments.get("path") {
+                worktree_identity = Some(registered_worktree_identity(root, Path::new(path))?);
+            }
+            command_lines.push(display_git_command(root, &plan.command_args));
+            arguments = plan.arguments.clone();
+            if let Some(remote) = plan.arguments.get("remote") {
+                endpoint = Some(remote_endpoint(root, remote, true)?);
+            }
             confirmation_count = 2;
+            CommandAction::Delete(plan)
         }
-        "openWorktree" => {}
         _ => {
             return Err(
                 CoreError::new("error.unsupportedCommand").argument("command", &request.command)
             );
         }
-    }
+    };
 
-    Ok(CommandPreview {
-        title_key: metadata.title_key,
-        description_key: metadata.description_key,
-        example_key: metadata.example_key,
-        risk: metadata.risk,
-        confirmation_count,
-        arguments,
-        command_lines,
-        warnings,
+    let state = serde_json::json!([
+        dir_stat.dev(),
+        dir_stat.ino(),
+        branch,
+        head,
+        target_oid,
+        endpoint,
+        worktree_identity,
+        &arguments,
+        &action
+    ]);
+    let approval = serde_json::to_string(&Approval {
+        root: root.into(),
+        request: request.clone(),
+        state,
+    })?;
+    Ok(PreparedCommand {
+        action,
+        preview: CommandPreview {
+            approval,
+            title_key: metadata.title_key,
+            description_key: metadata.description_key,
+            example_key: metadata.example_key,
+            risk: metadata.risk,
+            confirmation_count,
+            arguments,
+            command_lines,
+            warnings,
+        },
     })
 }
 
-fn execute_command(path: &str, request: &CommandRequest) -> Result<OperationResult, CoreError> {
-    let root = repository_root(path)?;
-    let mut arguments = BTreeMap::new();
+fn execute_command(approval_json: &str) -> Result<OperationResult, CoreError> {
+    let approval: Approval = serde_json::from_str(approval_json)?;
+    let root = approval.root.as_path();
+    let prepared = prepare_command(root, &approval.request)?;
+    if prepared.preview.approval != approval_json {
+        return Err(CoreError::new("error.commandStateChanged"));
+    }
+    let arguments = prepared.preview.arguments;
     let mut recovery_ref = None;
-    let mut summary_key = format!("result.{}", request.command);
-
-    let output = match request.command.as_str() {
-        "fetch" => {
-            let mut args = vec!["fetch".to_string(), "--prune".to_string()];
-            if let Some(remote) = request.remote.as_deref().filter(|value| !value.is_empty()) {
-                args.push(remote.to_string());
-                arguments.insert("remote".to_string(), remote.to_string());
-            }
-            run_git(&root, &args)?
-        }
-        "fetchRebaseUpstream" => {
-            let initial = fetch_rebase_upstream_plan(&root)?;
-            let fetch_output = run_git(&root, &initial.fetch_args)?;
-            let refreshed = fetch_rebase_upstream_plan(&root)?;
-            if refreshed.branch != initial.branch
-                || refreshed.upstream != initial.upstream
-                || refreshed.remote != initial.remote
-                || refreshed.remote_ref != initial.remote_ref
-                || refreshed.head_oid != initial.head_oid
-            {
-                return Err(CoreError::new("error.fetchRebaseStateChanged")
-                    .argument("branch", initial.branch)
-                    .argument(
-                        "upstream",
-                        initial
-                            .arguments
-                            .get("upstream")
-                            .cloned()
-                            .unwrap_or_default(),
-                    ));
-            }
-            arguments = refreshed.arguments;
-            if refreshed.behind == 0 {
-                summary_key = "result.fetchRebaseUpstreamUpToDate".to_string();
-                fetch_output
-            } else {
-                let backup = create_recovery_ref(&root, &refreshed.head_oid)?;
-                recovery_ref = Some(backup.clone());
-                arguments.insert("recovery".to_string(), backup.clone());
-                let rebase_output =
-                    run_git(&root, &refreshed.rebase_args).map_err(|mut error| {
-                        error.details = format!("{}\nRecovery ref: {backup}", error.details);
-                        error
-                    })?;
-                GitOutput {
-                    stdout: [fetch_output.stdout.trim(), rebase_output.stdout.trim()]
-                        .into_iter()
-                        .filter(|value| !value.is_empty())
-                        .collect::<Vec<_>>()
-                        .join("\n"),
-                    stderr: [fetch_output.stderr.trim(), rebase_output.stderr.trim()]
-                        .into_iter()
-                        .filter(|value| !value.is_empty())
-                        .collect::<Vec<_>>()
-                        .join("\n"),
-                }
-            }
-        }
-        "rebaseUpstream" => {
-            let branch = required(request.branch.as_deref(), "branch")?;
-            let plan = rebase_upstream_plan(&root, branch, request.path.as_deref().map(Path::new))?;
-            let (output, backup) = execute_rebase_upstream_plan(&root, &plan)?;
-            recovery_ref = Some(backup.clone());
-            arguments = plan.arguments;
-            arguments.insert("recovery".to_string(), backup);
+    let mut summary_key = format!("result.{}", approval.request.command);
+    let output = match prepared.action {
+        CommandAction::Git(args) => run_git(root, &args)?,
+        CommandAction::Rebase(plan) => {
+            let (output, backup) = execute_rebase_upstream_plan(root, &plan)?;
+            recovery_ref = Some(backup);
             output
         }
-        "push" => run_git(&root, &["push".to_string()])?,
-        "forcePushWithLease" => run_git(
-            &root,
-            &["push".to_string(), "--force-with-lease".to_string()],
-        )?,
-        "cherryPick" => {
-            let oid = required(request.oid.as_deref(), "oid")?;
-            validate_oid(&root, oid)?;
-            arguments.insert("oid".to_string(), short_oid(oid));
-            run_git(&root, &["cherry-pick".to_string(), oid.to_string()])?
+        CommandAction::FetchRebase(initial) => {
+            let fetch_output = run_git(root, &initial.fetch_args)?;
+            let refreshed = fetch_rebase_upstream_plan(root)?;
+            if refreshed.branch != initial.branch
+                || refreshed.upstream != initial.upstream
+                || refreshed.fetch_args != initial.fetch_args
+                || refreshed.head_oid != initial.head_oid
+                || refreshed.upstream_oid.as_ref() != Some(&resolve_ref_oid(root, "FETCH_HEAD")?)
+            {
+                return Err(CoreError::new("error.fetchRebaseStateChanged")
+                    .argument("branch", &initial.branch)
+                    .argument("upstream", &initial.upstream));
+            }
+            if refreshed.behind == 0 {
+                summary_key = "result.fetchRebaseUpstreamUpToDate".into();
+                fetch_output
+            } else {
+                let plan = rebase_upstream_plan(root, &initial.branch, Some(root))?;
+                if plan.head_oid != initial.head_oid
+                    || plan.upstream != initial.upstream
+                    || refreshed.upstream_oid.as_ref() != Some(&plan.upstream_oid)
+                {
+                    return Err(CoreError::new("error.commandStateChanged"));
+                }
+                let (output, backup) = execute_rebase_upstream_plan(root, &plan)?;
+                recovery_ref = Some(backup);
+                output
+            }
         }
-        "revert" => {
-            let oid = required(request.oid.as_deref(), "oid")?;
-            validate_oid(&root, oid)?;
-            arguments.insert("oid".to_string(), short_oid(oid));
-            run_git(
-                &root,
-                &[
-                    "revert".to_string(),
-                    "--no-edit".to_string(),
-                    oid.to_string(),
-                ],
-            )?
+        CommandAction::Rewrite { args, head } => {
+            let backup = create_recovery_ref(root, &head)?;
+            let output = run_git(root, &args).map_err(|mut err| {
+                err.details.push_str(&format!("\n{backup}"));
+                err
+            })?;
+            recovery_ref = Some(backup);
+            output
         }
-        "createBranch" => {
-            let name = required(request.name.as_deref(), "name")?;
-            validate_branch_name(&root, name)?;
-            let start = request.start_point.as_deref().unwrap_or("HEAD");
-            arguments.insert("name".to_string(), name.to_string());
-            run_git(
-                &root,
-                &[
-                    "branch".to_string(),
-                    "--".to_string(),
-                    name.to_string(),
-                    start.to_string(),
-                ],
-            )?
+        CommandAction::Squash(plan) => {
+            let backup = create_recovery_ref(root, &plan.head_oid)?;
+            run_git(root, &plan.reset_args)?;
+            let output = run_git(root, &plan.commit_args).map_err(|mut err| {
+                err.details.push_str(&format!("\n{backup}"));
+                err
+            })?;
+            recovery_ref = Some(backup);
+            output
         }
-        "createWorktree" => {
-            let name = required(request.name.as_deref(), "name")?;
-            let path = required(request.path.as_deref(), "path")?;
-            validate_branch_name(&root, name)?;
-            let start = request.start_point.as_deref().unwrap_or("HEAD");
-            arguments.insert("name".to_string(), name.to_string());
-            arguments.insert("path".to_string(), path.to_string());
-            run_git(
-                &root,
-                &[
-                    "worktree".to_string(),
-                    "add".to_string(),
-                    "-b".to_string(),
-                    name.to_string(),
-                    "--".to_string(),
-                    path.to_string(),
-                    start.to_string(),
-                ],
-            )?
-        }
-        "createWorktreeForBranch" => {
-            let branch = required(request.branch.as_deref(), "branch")?;
-            let path = required(request.path.as_deref(), "path")?;
-            arguments.insert("branch".to_string(), branch.to_string());
-            arguments.insert("path".to_string(), path.to_string());
-            run_git(
-                &root,
-                &[
-                    "worktree".to_string(),
-                    "add".to_string(),
-                    "--".to_string(),
-                    path.to_string(),
-                    branch.to_string(),
-                ],
-            )?
-        }
-        "switchBranch" => {
-            let branch = required(request.branch.as_deref(), "branch")?;
-            arguments.insert("branch".to_string(), branch.to_string());
-            run_git(
-                &root,
-                &["switch".to_string(), "--".to_string(), branch.to_string()],
-            )?
-        }
-        "setUpstream" => {
-            let branch = required(request.branch.as_deref(), "branch")?;
-            let upstream = required(request.upstream.as_deref(), "upstream")?;
-            arguments.insert("branch".to_string(), branch.to_string());
-            arguments.insert("upstream".to_string(), upstream.to_string());
-            run_git(
-                &root,
-                &[
-                    "branch".to_string(),
-                    format!("--set-upstream-to={upstream}"),
-                    branch.to_string(),
-                ],
-            )?
-        }
-        "trackRemoteBranch" => {
-            let name = required(request.name.as_deref(), "name")?;
-            let upstream = required(request.upstream.as_deref(), "upstream")?;
-            validate_branch_name(&root, name)?;
-            arguments.insert("name".to_string(), name.to_string());
-            arguments.insert("upstream".to_string(), upstream.to_string());
-            run_git(
-                &root,
-                &[
-                    "branch".to_string(),
-                    "--track".to_string(),
-                    name.to_string(),
-                    upstream.to_string(),
-                ],
-            )?
-        }
-        "removeLatestKeepChanges" => {
-            let oid = required(request.oid.as_deref(), "oid")?;
-            ensure_latest_rewrite(&root, oid)?;
-            let parent = parent_oid(&root, oid)
-                .ok_or_else(|| CoreError::new("error.parentRequired").argument("oid", oid))?;
-            let backup = create_recovery_ref(&root, oid)?;
-            recovery_ref = Some(backup.clone());
-            arguments.insert("oid".to_string(), short_oid(oid));
-            arguments.insert("recovery".to_string(), backup);
-            run_git(&root, &["reset".to_string(), "--mixed".to_string(), parent])?
-        }
-        "squashSelected" => {
-            let plan = squash_plan(&root, request)?;
-            let backup = create_recovery_ref(&root, &plan.head_oid)?;
-            recovery_ref = Some(backup.clone());
-            arguments = plan.arguments;
-            arguments.insert("recovery".to_string(), backup.clone());
-            run_git(&root, &plan.reset_args)?;
-            run_git(&root, &plan.commit_args).map_err(|mut error| {
-                error.details = format!("{}\nRecovery ref: {backup}", error.details);
-                error
-            })?
-        }
-        "deleteWorktree" | "deleteLocalBranch" | "deleteTag" | "deleteRemoteBranch" => {
-            let plan = deletion_plan(&root, request)?;
-            let backup = create_recovery_ref(&root, &plan.recovery_oid)?;
-            recovery_ref = Some(backup.clone());
-            arguments = plan.arguments;
-            arguments.insert("recovery".to_string(), backup.clone());
-            run_git(&root, &plan.command_args).map_err(|mut error| {
-                error.details = format!("{}\nRecovery ref: {backup}", error.details);
-                error
-            })?
-        }
-        _ => {
-            return Err(
-                CoreError::new("error.unsupportedCommand").argument("command", &request.command)
-            );
+        CommandAction::Delete(plan) => {
+            let backup = create_recovery_ref(root, &plan.recovery_oid)?;
+            let checked = prepare_command(root, &approval.request)?;
+            if checked.preview.approval != approval_json {
+                return Err(CoreError::new("error.commandStateChanged"));
+            }
+            let output = run_git(root, &plan.command_args).map_err(|mut err| {
+                err.details.push_str(&format!("\n{backup}"));
+                err
+            })?;
+            if approval.request.command == "deleteLocalBranch" {
+                remove_deleted_branch_config(root, &plan.arguments["name"]).map_err(|error| {
+                    CoreError::new("error.branchConfigCleanup")
+                        .argument("name", &plan.arguments["name"])
+                        .argument("recovery", &backup)
+                        .details(error.details)
+                })?;
+            }
+            recovery_ref = Some(backup);
+            output
         }
     };
 
@@ -3020,11 +3154,16 @@ fn create_recovery_ref(root: &Path, oid: &str) -> Result<String, CoreError> {
     let timestamp = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
-        .as_secs();
+        .as_nanos();
     let reference = format!("refs/gitdeck/undo/{timestamp}-{}", short_oid(oid));
     run_git(
         root,
-        &["update-ref".to_string(), reference.clone(), oid.to_string()],
+        &[
+            "update-ref".to_string(),
+            reference.clone(),
+            oid.to_string(),
+            String::new(),
+        ],
     )?;
     Ok(reference)
 }
@@ -3211,26 +3350,21 @@ pub unsafe extern "C" fn gr_preview_command(
         let path = unsafe { string_argument(path, "path") }?;
         let request_json = unsafe { string_argument(request_json, "request") }?;
         let request: CommandRequest = serde_json::from_str(&request_json)?;
-        preview_command(&path, &request)
+        prepare_command(&repository_root(&path)?, &request).map(|plan| plan.preview)
     })();
     api_json(result)
 }
 
 #[unsafe(no_mangle)]
-/// Executes the supplied JSON command request and returns a JSON result.
+/// Revalidates and executes a command approved by gr_preview_command.
 ///
 /// # Safety
 ///
-/// `path` and `request_json` must point to valid, NUL-terminated UTF-8 strings.
-pub unsafe extern "C" fn gr_execute_command(
-    path: *const c_char,
-    request_json: *const c_char,
-) -> *mut c_char {
+/// `approval` must point to a valid, NUL-terminated UTF-8 approval string.
+pub unsafe extern "C" fn gr_execute_approved_command(approval: *const c_char) -> *mut c_char {
     let result = (|| {
-        let path = unsafe { string_argument(path, "path") }?;
-        let request_json = unsafe { string_argument(request_json, "request") }?;
-        let request: CommandRequest = serde_json::from_str(&request_json)?;
-        execute_command(&path, &request)
+        let approval = unsafe { string_argument(approval, "approval") }?;
+        execute_command(&approval)
     })();
     api_json(result)
 }

@@ -1693,8 +1693,17 @@ final class MainWindowController: NSWindowController {
         loadRepositories(paths: panel.urls.map(\.path))
     }
 
+    private var pendingOpens: [([String], String?)] = []
+
+    private func drainPendingOpens() {
+        guard !isBusy, !pendingOpens.isEmpty else { return }
+        let (paths, preferred) = pendingOpens.removeFirst()
+        loadRepositories(paths: paths, preferredActiveRoot: preferred)
+    }
+
     func loadRepositories(paths: [String], preferredActiveRoot: String? = nil) {
         guard !paths.isEmpty else { return }
+        guard !isBusy else { pendingOpens.append((paths, preferredActiveRoot)); return }
         setBusy(true, statusKey: "status.loadingRepository")
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             guard let self else { return }
@@ -1957,6 +1966,7 @@ final class MainWindowController: NSWindowController {
             progressIndicator.startAnimation(nil)
         } else {
             progressIndicator.stopAnimation(nil)
+            DispatchQueue.main.async { [weak self] in self?.drainPendingOpens() }
         }
         if let statusKey {
             statusLabel.stringValue = localizer.text(statusKey, arguments: arguments)
@@ -2224,10 +2234,11 @@ final class MainWindowController: NSWindowController {
             guard let self else { return }
             let update: ScheduledFetchUpdate?
             do {
-                _ = try self.core.execute(
+                let preview = try self.core.preview(
                     path: target.root,
                     request: CommandRequest(command: "fetch")
                 )
+                _ = try self.core.execute(preview)
                 let snapshot = try self.core.snapshot(path: target.root)
                 let commits = target.followsCurrentBranch
                     ? snapshot.commits
@@ -2378,6 +2389,7 @@ final class MainWindowController: NSWindowController {
     }
 
     @objc private func newBranch(_ sender: Any?) {
+        guard let session = activeSession else { return }
         guard let name = Prompt.single(
             localizer: localizer,
             titleKey: "dialog.branch.title",
@@ -2386,10 +2398,11 @@ final class MainWindowController: NSWindowController {
         var request = CommandRequest(command: "createBranch")
         request.name = name
         request.startPoint = "HEAD"
-        run(request: request)
+        run(request: request, session: session)
     }
 
     @objc private func newWorktree(_ sender: Any?) {
+        guard let session = activeSession else { return }
         let defaultBranch = "worktree/new"
         let defaultPath = defaultWorktreePath(name: "new")
         guard let (branch, path) = Prompt.pair(
@@ -2405,7 +2418,7 @@ final class MainWindowController: NSWindowController {
         request.path = path
         request.startPoint = "HEAD"
         request.createBranch = true
-        run(request: request)
+        run(request: request, session: session)
     }
 
     private func defaultWorktreePath(name: String) -> String {
@@ -2425,7 +2438,7 @@ final class MainWindowController: NSWindowController {
     private var profileSelecting = false
     private var profileSample = 0
 
-    func profileCommitDetails(path: String, count: Int) {
+    func profileCommitDetails(path: String, count: Int, requireSample: Bool) {
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             guard let self else { return }
             do {
@@ -2439,7 +2452,8 @@ final class MainWindowController: NSWindowController {
                     self.applyFilter("")
                     self.profileSelecting = false
                     let rows = Array(0..<min(count, self.visibleCommits.count))
-                    self.profileRows = rows + rows
+                    if requireSample && rows.isEmpty { exit(1) }
+                    self.profileRows = requireSample ? rows : rows + rows
                     self.advanceDetailProfile()
                 }
             } catch {
@@ -3135,7 +3149,7 @@ final class MainWindowController: NSWindowController {
     }
 
     private func commitContextMenu(for row: Int) -> NSMenu? {
-        guard row >= 0, row < visibleCommits.count, let root = repositoryInfo?.root else {
+        guard row >= 0, row < visibleCommits.count, let session = activeSession else {
             return nil
         }
         let oids = commitTable.selectedRowIndexes.compactMap { selectedRow in
@@ -3148,9 +3162,10 @@ final class MainWindowController: NSWindowController {
             oids: oids
         )
         do {
-            let commands = try core.availableCommands(path: root, context: context)
+            let commands = try core.availableCommands(path: session.info.root, context: context)
             return makeMenu(commands: commands) { descriptor in
                 MenuCommandPayload(
+                    sessionID: session.id,
                     descriptor: descriptor,
                     context: context,
                     oids: oids
@@ -3164,7 +3179,7 @@ final class MainWindowController: NSWindowController {
 
     private func sidebarContextMenu(for row: Int) -> NSMenu? {
         guard row >= 0, let node = sidebarOutline.item(atRow: row) as? SidebarNode,
-              let root = repositoryInfo?.root else {
+              let session = activeSession else {
             return nil
         }
 
@@ -3184,9 +3199,10 @@ final class MainWindowController: NSWindowController {
 
         let menu: NSMenu
         do {
-            let commands = try core.availableCommands(path: root, context: context)
+            let commands = try core.availableCommands(path: session.info.root, context: context)
             menu = makeMenu(commands: commands) { descriptor in
                 MenuCommandPayload(
+                    sessionID: session.id,
                     descriptor: descriptor,
                     context: context,
                     reference: node.reference,
@@ -3265,7 +3281,7 @@ final class MainWindowController: NSWindowController {
             item.isEnabled = descriptor.enabled && !isBusy
             item.image = commandImage(id: descriptor.id, risk: descriptor.risk)
 
-            let disabledReason = descriptor.disabledReasonKey.map { localizer.text($0) }
+            let disabledReason = descriptor.disabledReasonKey.map { localizer.text($0, arguments: descriptor.disabledReasonArguments) }
             var tooltip = localizer.text(descriptor.descriptionKey)
             tooltip += "\n\(localizer.text("dialog.preview.example")): "
             tooltip += localizer.text(descriptor.exampleKey)
@@ -3275,7 +3291,7 @@ final class MainWindowController: NSWindowController {
             item.toolTip = tooltip
             menu.addItem(item)
 
-            if descriptor.id == "rebaseUpstream",
+            if ["rebaseUpstream", "deleteWorktree"].contains(descriptor.id),
                !descriptor.enabled,
                let disabledReason {
                 let reasonItem = NSMenuItem(
@@ -3348,6 +3364,7 @@ final class MainWindowController: NSWindowController {
 
     @objc private func handleContextCommand(_ sender: NSMenuItem) {
         guard let payload = sender.representedObject as? MenuCommandPayload else { return }
+        guard let session = activeSession, session.id == payload.sessionID, !isBusy else { return }
         let id = payload.descriptor.id
 
         if id == "openWorktree", let path = payload.worktree?.path {
@@ -3357,7 +3374,7 @@ final class MainWindowController: NSWindowController {
 
         guard var request = request(for: payload) else { return }
         request.createBranch = id == "createWorktree"
-        run(request: request)
+        run(request: request, session: session)
     }
 
     private func request(for payload: MenuCommandPayload) -> CommandRequest? {
@@ -3445,17 +3462,18 @@ final class MainWindowController: NSWindowController {
         case "deleteLocalBranch", "deleteTag", "deleteRemoteBranch":
             request.name = payload.reference?.fullName
         case "rebaseUpstream":
-            request.branch = payload.reference?.name ?? payload.worktree?.branch
+            request.branch = payload.reference?.fullName ?? payload.worktree?.branch
             request.path = payload.worktree?.path
-        case "push", "forcePushWithLease": break
+        case "push", "forcePushWithLease": request.branch = payload.reference?.fullName
         default:
             return nil
         }
         return request
     }
 
-    private func run(request: CommandRequest) {
-        guard let root = repositoryInfo?.root else { return }
+    private func run(request: CommandRequest, session target: RepositorySession? = nil) {
+        guard !isBusy, let session = target ?? activeSession, session.id == activeSessionID else { return }
+        let root = session.info.root
         setBusy(
             true,
             statusKey: "status.runningCommand",
@@ -3467,16 +3485,17 @@ final class MainWindowController: NSWindowController {
             do {
                 let preview = try self.core.preview(path: root, request: request)
                 DispatchQueue.main.async {
-                    self.setBusy(false)
                     if preview.confirmationCount > 0 && !self.confirm(preview: preview) {
+                        self.setBusy(false)
                         self.updateRepositoryStatus()
                         return
                     }
                     if preview.confirmationCount > 1 && !self.confirmDeletionAgain(preview: preview) {
+                        self.setBusy(false)
                         self.updateRepositoryStatus()
                         return
                     }
-                    self.execute(request: request, preview: preview)
+                    self.execute(request: request, preview: preview, session: session)
                 }
             } catch {
                 DispatchQueue.main.async {
@@ -3528,8 +3547,7 @@ final class MainWindowController: NSWindowController {
         return alert.runModal() == .alertFirstButtonReturn
     }
 
-    private func execute(request: CommandRequest, preview: CommandPreview) {
-        guard let root = repositoryInfo?.root else { return }
+    private func execute(request: CommandRequest, preview: CommandPreview, session: RepositorySession) {
         captureSidebarScrollAnchor(for: request)
         setBusy(
             true,
@@ -3539,14 +3557,15 @@ final class MainWindowController: NSWindowController {
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             guard let self else { return }
             do {
-                let result = try self.core.execute(path: root, request: request)
+                let result = try self.core.execute(preview)
                 DispatchQueue.main.async {
                     self.setBusy(false)
+                    guard self.activeSessionID == session.id else { return }
                     self.show(result: result)
                     if request.command == "switchBranch" {
-                        self.activeSession?.followsCurrentBranch = true
-                    } else if request.name == self.activeSession?.historyReferenceID {
-                        self.activeSession?.followsCurrentBranch = true
+                        session.followsCurrentBranch = true
+                    } else if request.name == session.historyReferenceID {
+                        session.followsCurrentBranch = true
                     }
                     self.refreshRepository()
                 }
@@ -3634,7 +3653,10 @@ final class MainWindowController: NSWindowController {
         guard let failure = error as? CoreFailure else {
             return error.localizedDescription
         }
-        let message = localizer.text(failure.key, arguments: failure.arguments)
+        var message = localizer.text(failure.key, arguments: failure.arguments)
+        if let reason = failure.arguments["reasonKey"] {
+            message += "\n" + localizer.text(reason, arguments: failure.arguments)
+        }
         return failure.details.isEmpty ? message : "\(message)\n\n\(failure.details)"
     }
 

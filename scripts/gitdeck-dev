@@ -572,7 +572,7 @@ open_demo() {
 # Smoke launches the executable in prohibited activation mode, without a window
 # or desktop input, so verification never takes over the user's foreground app.
 run_smoke_check_locked() {
-    require_commands git ps
+    require_commands git
 
     (
         set -euo pipefail
@@ -580,20 +580,7 @@ run_smoke_check_locked() {
         local temp_root="${TMPDIR:-/tmp}"
         local smoke_prefix="${temp_root%/}/gitdeck-smoke."
         local smoke_repo="$(mktemp -d "${smoke_prefix}XXXXXX")"
-        local smoke_pid=""
-
         cleanup_smoke() {
-            if [ -n "$smoke_pid" ] && kill -0 "$smoke_pid" 2>/dev/null; then
-                kill "$smoke_pid" 2>/dev/null || true
-                local shutdown_attempt
-                for shutdown_attempt in {1..20}; do
-                    kill -0 "$smoke_pid" 2>/dev/null || break
-                    sleep 0.1
-                done
-                if kill -0 "$smoke_pid" 2>/dev/null; then
-                    kill -KILL "$smoke_pid" 2>/dev/null || true
-                fi
-            fi
             case "$smoke_repo" in
                 "$smoke_prefix"*) [ ! -d "$smoke_repo" ] || rm -r "$smoke_repo" ;;
                 *) echo "Refusing to remove unexpected smoke path: $smoke_repo" >&2 ;;
@@ -603,20 +590,15 @@ run_smoke_check_locked() {
         trap 'exit 130' INT
         trap 'exit 143' TERM
 
-        git -C "$smoke_repo" init --quiet
-        "$APP_EXECUTABLE" --gitdeck-headless-smoke "$smoke_repo" >/dev/null 2>&1 &
-        smoke_pid="$!"
-
-        [ -n "$smoke_pid" ] && kill -0 "$smoke_pid" 2>/dev/null || \
-            die "GitDeck did not remain running during the smoke check."
-
-        local process_command="$(ps -p "$smoke_pid" -o command=)"
-        [[ "$process_command" == *"$smoke_repo"* ]] || \
-            die "GitDeck did not receive the smoke repository argument."
-
-        sleep 2
-        kill -0 "$smoke_pid" 2>/dev/null || die "GitDeck exited during the smoke check."
-        echo "GitDeck smoke check passed."
+        # Isolate the disposable fixture from the developer’s signing, hooks and templates.
+        export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 GIT_NO_LAZY_FETCH=1
+        unset GIT_DIR GIT_INDEX_FILE GIT_WORK_TREE GIT_COMMON_DIR GITDECK_PROFILE_DETAILS
+        git -C "$smoke_repo" init --quiet --template=
+        print -r -- "GitDeck smoke" > "$smoke_repo/sample.txt"
+        git -C "$smoke_repo" add -- sample.txt
+        git -C "$smoke_repo" -c user.name=GitDeck -c user.email=smoke@example.invalid commit -qm smoke
+        "$APP_EXECUTABLE" --gitdeck-headless-smoke "$smoke_repo"
+        echo "GitDeck smoke check passed: repository, history, metadata and file changes loaded."
     )
 }
 

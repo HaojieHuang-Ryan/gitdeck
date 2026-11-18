@@ -13,7 +13,7 @@ char *gr_git_identity(const char *query_json);
 char *gr_set_git_identity(const char *update_json);
 char *gr_available_commands(const char *path, const char *context_json);
 char *gr_preview_command(const char *path, const char *request_json);
-char *gr_execute_command(const char *path, const char *request_json);
+char *gr_execute_approved_command(const char *approval);
 void gr_string_free(char *value);
 
 #endif
