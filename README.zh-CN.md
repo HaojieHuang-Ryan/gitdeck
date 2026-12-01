@@ -97,6 +97,13 @@ cd gitdeck
 稳定的本机签名、`~/Applications` 常驻滚动版、性能诊断和完整功能说明见
 [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md)。
 
+### 发布
+
+`./scripts/gitdeck-dev package` 从已提交的 HEAD 构建下载包：
+`dist/GitDeck-<版本>-macOS-arm64.zip` 和对应的 `.sha256`。版本号取自 `app/Info.plist`
+的 `CFBundleShortVersionString`。推送对应的 `v<版本>` tag 后，
+[发布 workflow](.github/workflows/release.yml) 会在 macOS runner 上打包并发布 GitHub Release。
+
 ## 当前限制
 
 - 首次最多加载 500 条提交，尚未实现分页。

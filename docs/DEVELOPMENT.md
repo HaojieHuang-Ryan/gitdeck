@@ -197,6 +197,35 @@ git config --local gitdeck.codesignIdentity "GitDeck Local Development"
 若启动失败、仓库临时不可用或恢复超时，修复原因后重跑原命令即可续办。若主干已包含更新的修复版本，安装器会保留原会话并改用新版本重试。收到对应新版进程的恢复回执后才移除旧包；
 `finish` 随后清理任务工作区和主 checkout 的构建产物。遇到符号链接或身份不符的应用，安装器会停止。
 
+## 打包与发布
+
+```bash
+./scripts/gitdeck-dev package
+```
+
+`package` 要求应用源码和打包脚本没有未提交修改，从当前 HEAD 用 `git archive` 导出到临时目录后
+完整构建 release，生成：
+
+```text
+dist/release/GitDeck.app
+dist/GitDeck-<版本>-macOS-arm64.zip
+dist/GitDeck-<版本>-macOS-arm64.zip.sha256
+```
+
+版本号唯一来源是 `app/Info.plist` 的 `CFBundleShortVersionString`。发布包使用产品 Bundle ID 和可执行文件名
+`GitDeck`，`GitDeckBuildChannel` 为 `release`，不写入安装标识。无论本机是否配置
+`gitdeck.codesignIdentity`，发布包都固定使用 ad-hoc 签名、不经 Apple 公证；Rust 构建会把源码目录和用户主目录
+重映射为通用前缀，可执行文件若仍含本机路径则打包失败。打包后先运行无窗口 smoke check，再压缩。
+
+`.github/workflows/release.yml` 在 `macos-15` runner 上调用同一条命令：
+
+- 推送 `v<版本>` tag：先核对 tag 与 `app/Info.plist` 版本一致，再打包、上传 workflow artifact，
+  并用 `.github/release-notes.md` 加自动生成的变更说明创建 GitHub Release。
+- 手动运行（workflow_dispatch）：只打包并上传 artifact，不创建 Release，用于验证发布流程。
+
+发布新版本的步骤：在任务中修改 `app/Info.plist` 版本号并经 `finish --push-main` 进入 `origin/main`，
+再对该提交创建并推送 `v<版本>` tag。`v0.1.0` 早于该 workflow，是手动打包上传的。
+
 ## 运行
 
 直接弹出目录选择：

@@ -32,6 +32,8 @@
 - `rust-core/` 是仓库发现、数据读取、命令注册、参数校验、风险判断、预览、执行和恢复策略的唯一实现。
 - `Sources/GitDeckCoreFFI/` 只定义稳定、最小的 C ABI；不得放业务逻辑。
 - `scripts/gitdeck-dev` 是构建、运行、验证、清理和任务收尾的唯一公开自动化入口，不承载产品逻辑。新增稳定流程时优先扩展其子命令，不新增同级包装脚本或脚本调用链。
+- 公开下载包只能由 `gitdeck-dev package` 生成（固定 ad-hoc 签名、产品身份、`release` 渠道），GitHub Release 只能由 `.github/workflows/release.yml` 在推送 `v<版本>` tag 后发布；版本号唯一来源是 `app/Info.plist` 的 `CFBundleShortVersionString`，tag 必须与之一致。
+- 创建或推送 tag、发布或删除 Release、手动触发 workflow 都需要用户对当前任务的明确授权；push 授权不包含这些操作。
 - `~/Applications/GitDeck.app` 是显式执行 `gitdeck-dev install` 后启用的本机常驻滚动版，只能来自最新 `origin/main` 的干净应用源码；worktree Demo 使用独立应用身份和生成目录，不得与常驻版共享运行实例或偏好数据。
 - UI 不得根据字符串或重复条件自行推断命令是否可用；命令可用性、风险等级和禁用原因由 Rust core 返回。
 

@@ -109,6 +109,14 @@ with a certificate get an ad-hoc signature. For stable local signing, the
 rolling install in `~/Applications`, profiling and the full behaviour spec, see
 [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md) (Chinese).
 
+### Releases
+
+`./scripts/gitdeck-dev package` builds the downloadable zip from the committed
+HEAD: `dist/GitDeck-<version>-macOS-arm64.zip` plus a `.sha256` file. The version
+comes from `CFBundleShortVersionString` in `app/Info.plist`. Pushing a matching
+`v<version>` tag runs [the release workflow](.github/workflows/release.yml), which
+packages the app on a macOS runner and publishes the GitHub Release.
+
 ## Current limits
 
 - Loads the latest 500 commits; there is no pagination yet.
