@@ -1,10 +1,10 @@
 # GitDeck 全仓 AI Agent 规则
 
-本仓库默认由 AI Agents 开发。本文件是全仓协作、实现、验证和交付的唯一规则来源；`README.md` 负责说明产品、架构、构建和使用方法。
+本仓库默认由 AI Agents 开发。本文件是全仓协作、实现、验证和交付的唯一规则来源；`README.md`（英文）与 `README.zh-CN.md`（中文）是内容一致的产品概览，`docs/DEVELOPMENT.md` 负责完整功能行为、构建、常驻滚动版和开发自动化说明。
 
 ## 规则与文档
 
-- 进入仓库后先读取根 `AGENTS.md` 与 `README.md`，再通过 `rg` 定位目标目录中实际存在的补充规则、README 和相关源码，按照“全仓总览 → 技术边界 → 实现细节”渐进加载；不得无差别预载全部文档污染上下文。
+- 进入仓库后先读取根 `AGENTS.md`、`README.md` 与 `docs/DEVELOPMENT.md`，再通过 `rg` 定位目标目录中实际存在的补充规则、README 和相关源码，按照“全仓总览 → 技术边界 → 实现细节”渐进加载；不得无差别预载全部文档污染上下文。
 - 根规则只放全仓约束。只有某个目录形成稳定且独立的技术边界后，才新增目录级 `AGENTS.md`，不得复制根规则。
 - `CLAUDE.md`、`GEMINI.md` 等工具入口使用指向根 `AGENTS.md` 的软链接，不得维护多份规则副本。
 - 可跨任务复用的项目事实只能沉淀在受版本控制的源码、规则和持续文档中。聊天记录、Agent Memory、临时状态和未提交总结不得成为后续任务的隐式依赖。
@@ -84,7 +84,7 @@
 
 ### Commit 与 push
 
-- 需求实现和验证完成后、创建首次 commit 前，必须对照相对任务 base 的完整最终 diff，检查行为、架构、命令、接口、安全边界或 Agent 流程变化是否已同步到 `README.md`、`AGENTS.md`、目录级 README/规则及其他相关持续文档。需要更新时先完成文档修改并纳入同一 commit；不需要更新时也必须在最终交接中说明检查结论和理由。
+- 需求实现和验证完成后、创建首次 commit 前，必须对照相对任务 base 的完整最终 diff，检查行为、架构、命令、接口、安全边界或 Agent 流程变化是否已同步到 `README.md`、`README.zh-CN.md`、`docs/DEVELOPMENT.md`、`AGENTS.md`、目录级 README/规则及其他相关持续文档。需要更新时先完成文档修改并纳入同一 commit；不需要更新时也必须在最终交接中说明检查结论和理由。
 - 未 push commit 的任何后续修改在 amend 前，必须对照相对任务 base 的完整最终 diff 重新执行同一文档同步检查；不得沿用首次 commit 或上一次 amend 的检查结论。
 - 每个任务在首次 push 前整理为一个意图明确的 commit。未进入 `main` 的后续修改 amend 到该 commit；进入 `main` 后再发现问题，创建最小 repair commit，不改写 `main` 历史。
 - 所有 Agent 都可以在获得用户对当前任务的明确 push 授权后更新 `origin/main`，不设固定集成 Agent。
