@@ -19,7 +19,11 @@ GitDeck 是我给自己日常开发做的 Git 客户端：在一个窗口里同�
 一眼看清每个仓库的状态；Rebase、压缩提交、强推、删分支这类有风险的操作，
 都先预览、再确认，并留好恢复入口。
 
-> **状态：** 自用工具，Demo 阶段。暂未发布签名安装包，需要从源码构建。
+<p align="center">
+  <img src="docs/images/screenshot-zh-CN.png" width="100%" alt="GitDeck 窗口：顶部是三个仓库的 Repo Radar 页签，左侧是分支与 Worktree 侧栏，中间是线性提交列表（main 落后 origin/main 2 个提交），右侧是提交详情">
+</p>
+
+> **状态：** 自用工具，Demo 阶段。可以[下载最新版本](https://github.com/HaojieHuang-Ryan/gitdeck/releases/latest)，也可以从源码构建。
 
 ## 主要功能
 
@@ -64,6 +68,19 @@ GitDeck 是我给自己日常开发做的 Git 客户端：在一个窗口里同�
 ```
 
 无数据库、无全量历史索引、无 WebView，也不另写一套 Git 实现。
+
+## 安装
+
+1. 在 [Releases](https://github.com/HaojieHuang-Ryan/gitdeck/releases/latest) 下载
+   `GitDeck-<版本>-macOS-arm64.zip`，解压后把 `GitDeck.app` 拖进“应用程序”文件夹。
+2. 安装包使用 ad-hoc 签名，没有经过 Apple 公证，所以第一次打开会被 macOS 拦下。
+   先尝试打开一次，再到 **系统设置 → 隐私与安全性** 点 **仍要打开**；或者在终端执行：
+
+   ```bash
+   xattr -dr com.apple.quarantine /Applications/GitDeck.app
+   ```
+
+需要 Apple Silicon Mac、macOS 14 或更高版本。
 
 ## 从源码构建
 

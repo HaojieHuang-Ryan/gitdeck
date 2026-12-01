@@ -20,7 +20,11 @@ repositories open side by side, shows their state at a glance, and gives the
 risky Git operations (rebase, squash, force push, deleting branches) a preview,
 an explicit confirmation, and a recovery ref.
 
-> **Status:** personal tool, demo stage. No signed release yet; build it from source.
+<p align="center">
+  <img src="docs/images/screenshot.png" width="100%" alt="GitDeck window: Repo Radar tabs for three repositories, the branch and worktree sidebar, a linear commit list where main is 2 commits behind origin/main, and the commit detail panel">
+</p>
+
+> **Status:** personal tool, demo stage. [Download the latest release](https://github.com/HaojieHuang-Ryan/gitdeck/releases/latest) or build it from source.
 
 ## Highlights
 
@@ -73,6 +77,21 @@ GitDeck is built on the assumption that a Git GUI should never surprise you.
 ```
 
 No database, no full-history index, no WebView, no second Git implementation.
+
+## Install
+
+1. Download `GitDeck-<version>-macOS-arm64.zip` from
+   [Releases](https://github.com/HaojieHuang-Ryan/gitdeck/releases/latest), unzip it,
+   and move `GitDeck.app` to `/Applications`.
+2. The app is ad-hoc signed, not notarized by Apple, so macOS blocks the first launch.
+   Open it once, then go to **System Settings → Privacy & Security** and click
+   **Open Anyway**. Or run:
+
+   ```bash
+   xattr -dr com.apple.quarantine /Applications/GitDeck.app
+   ```
+
+Requires an Apple Silicon Mac with macOS 14 or later.
 
 ## Build from source
 
